@@ -10,8 +10,9 @@ export async function processGoogleCalendar({db=prisma,eventsFor=calendarClient,
   const now=new Date(),stale=new Date(now-120000);
   const salon=await db.salon.findUnique({where:{id:1}})||{};
   // Reconcile source changes too (including reassignment); PostgreSQL is authoritative.
-  const sources=await db.booking.findMany({where:{OR:[{status:{in:['Confirmado','Em atendimento']},bookingDate:{gte:new Date(localNow(now).date+'T00:00:00Z')}},{googleSync:{isNot:null}}]},include:{professional:true,googleSync:true}});
+  const sources=await db.booking.findMany({where:{isTest:false,OR:[{status:{in:['Confirmado','Em atendimento']},bookingDate:{gte:new Date(localNow(now).date+'T00:00:00Z')}},{googleSync:{isNot:null}}]},include:{professional:true,googleSync:true}});
   for(const b of sources){
+    if(b.isTest)continue;
     const connected=b.professionalId&&await db.googleCalendarConnection.findFirst({where:{professionalId:b.professionalId,status:'CONNECTED'}});
     if(!b.googleSync){if(connected&&calendarBookingActive(b))await db.googleCalendarSync.upsert({where:{bookingId:b.id},create:{bookingId:b.id},update:{}});continue;}
     const changed=calendarBookingActive(b)?connected&&(b.googleSync.connectionId!==connected.id||b.googleSync.fingerprint!==eventFingerprint(b,salon)):!!b.googleSync.googleEventId;
@@ -29,6 +30,7 @@ export async function processGoogleCalendar({db=prisma,eventsFor=calendarClient,
     };
     try{
       const booking=await db.booking.findUnique({where:{id:job.bookingId},include:{professional:true}});
+      if(booking?.isTest){await finish({status:'SKIPPED',lastError:null});continue;}
       const destination=calendarBookingActive(booking)&&booking.professional?.active?await db.googleCalendarConnection.findFirst({where:{professionalId:booking.professionalId,status:'CONNECTED'}}):null;
       // Always delete from the original destination, even after a professional change.
       if(job.googleEventId&&(!destination||job.connectionId!==destination.id||job.calendarId!==destination.calendarId)){

@@ -2,6 +2,14 @@
 
 Agendamento com React 19, Node.js/Express, PostgreSQL e Prisma 6.12.
 
+## Demonstração com a agenda cheia
+
+Depois de instalar as dependências e iniciar o PostgreSQL, execute `npm run demo:agenda -- --month=2026-11` na raiz. O comando cria um banco separado, preenche todos os horários úteis do mês com atendimentos fictícios de três profissionais e abre uma prévia local em `http://localhost:5180`. Confirmações, pagamentos, e-mails e Google Agenda ficam desativados. O terminal informa o login de teste e valida conflitos, cancelamento e preenchimento do horário novamente.
+
+A prévia tem um build próprio, sem usar a API de produção. `Ctrl+C` encerra a demonstração e tenta limpar o banco criado. Se o Windows interromper a limpeza, use `npm run demo:agenda -- --cleanup=NOME_DO_BANCO_DE_TESTE`, com o nome exibido pelo terminal. A limpeza aceita somente nomes de bancos separados com o prefixo de demonstração.
+
+Para preencher a agenda de uma profissional no gerenciador local, use `npm run demo:agenda:local -- --employee=EMAIL --month=AAAA-MM`. Esse comando aceita apenas banco em localhost, preserva agendamentos existentes e preenche vagas com registros identificados como teste, sem WhatsApp, e-mail, Google Agenda ou cobrança. O relatório fica em `artifacts/carga-agenda-local.json`. Para remover somente os registros gerados para essa profissional/mês, repita o comando acrescentando `--cleanup`.
+
 ## Primeira execução
 
 Requisitos: Node.js 20.9+ e PostgreSQL 15+ (ou Docker Desktop).

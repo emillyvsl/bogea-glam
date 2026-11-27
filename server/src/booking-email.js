@@ -19,7 +19,7 @@ export function confirmationEmail(booking,salon={},professional={}){
   return {from:process.env.EMAIL_FROM,to:[booking.clientEmail],subject:'Seu agendamento no Bogéa Glam está confirmado!',html,text:[`Olá, ${booking.clientName}! Seu agendamento no Bogéa Glam está confirmado.`,...rows.map(([label,value])=>`${label}: ${value}`),payment,paymentText,`Consultar meu agendamento: ${lookup.href}`,'Mensagem automática',automatic,support,'WhatsApp: https://wa.me/5568999124302','Bogéa Glam · Um cuidado que começa antes do espelho.'].join('\n\n')};
 }
 export async function queueBookingEmail(db,booking){
-  if(!emailConfigured()||!booking.clientEmail||!booking.protocol)return;
+  if(booking.isTest||!emailConfigured()||!booking.clientEmail||!booking.protocol)return;
   const [salon,professional]=await Promise.all([db.salon.findUnique({where:{id:1}}),booking.professionalId?db.professional.findUnique({where:{id:booking.professionalId}}):null]);
   await db.bookingEmail.upsert({where:{bookingId:booking.id},create:{bookingId:booking.id,payload:confirmationEmail(booking,salon||{},professional||{})},update:{}});
 }
@@ -38,7 +38,7 @@ export async function processBookingEmails({db=prisma,sendEmail=sendResendEmail}
     const finish=data=>db.bookingEmail.updateMany({where:{id:job.id,lease},data:{...data,lease:null,claimedAt:null}});
     try{
       const b=await db.booking.findUnique({where:{id:job.bookingId}});
-      if(!b||!['Confirmado','Em atendimento','Concluído'].includes(b.status)){await finish({status:'CANCELLED'});continue;}
+      if(!b||b.isTest||!['Confirmado','Em atendimento','Concluído'].includes(b.status)){await finish({status:'CANCELLED'});continue;}
       // Resend retains idempotency keys for 24h. Never retry ambiguous sends beyond that window.
       if(job.firstAttemptAt&&now-job.firstAttemptAt>23*3600000){await finish({status:'REVIEW',lastError:'Prazo seguro de reenvio encerrado. Confira o envio no painel Resend.'});continue;}
       const providerId=await sendEmail(job.payload,`bogea-confirmation/${job.id}`);

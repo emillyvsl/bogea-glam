@@ -37,7 +37,7 @@ export function metaTestMessage(to){
   return {to,name,language,components};
 }
 export function appointmentComponents(booking,kind){
-  const fields=(kind==='reminder-24h-client'?(process.env.META_WHATSAPP_REMINDER_24H_FIELDS||'clientName,time'):kind==='reminder-2h-client'?(process.env.META_WHATSAPP_REMINDER_2H_FIELDS||'clientName,time'):kind.startsWith('reminder')?process.env.META_WHATSAPP_REMINDER_FIELDS:process.env.META_WHATSAPP_CONFIRMATION_FIELDS)??'clientName,date,time';
+  const fields=(kind==='cancellation-client'?(process.env.META_WHATSAPP_CANCELLATION_FIELDS||'clientName,date,time'):kind==='reminder-24h-client'?(process.env.META_WHATSAPP_REMINDER_24H_FIELDS||'clientName,time'):kind==='reminder-2h-client'?(process.env.META_WHATSAPP_REMINDER_2H_FIELDS||'clientName,time'):kind.startsWith('reminder')?process.env.META_WHATSAPP_REMINDER_FIELDS:process.env.META_WHATSAPP_CONFIRMATION_FIELDS)??'clientName,date,time';
   if(!fields.trim())return [];
   const date=booking.bookingDate.toISOString().slice(0,10).split('-').reverse().join('/');
   const time=`${String(Math.floor(booking.startMinute/60)).padStart(2,'0')}:${String(booking.startMinute%60).padStart(2,'0')}`;

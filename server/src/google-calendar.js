@@ -56,10 +56,10 @@ export function bookingEvent(booking,salon={}){
     extendedProperties:{private:{bogeaBooking:String(booking.id)}}};
 }
 export const eventFingerprint=(booking,salon={})=>digest(JSON.stringify({professionalId:booking.professionalId,event:bookingEvent(booking,salon)}));
-export const calendarBookingActive=b=>['Confirmado','Em atendimento','Concluído'].includes(b.status);
+export const calendarBookingActive=b=>!b.isTest&&['Confirmado','Em atendimento','Concluído'].includes(b.status);
 // Persist only. No Google request is made inside a payment/booking transaction.
 export async function queueGoogleCalendar(db,booking){
-  if(!googleEnabled())return;
+  if(booking.isTest||!googleEnabled())return;
   await db.googleCalendarSync.upsert({where:{bookingId:booking.id},create:{bookingId:booking.id},update:{revision:{increment:1},status:'PENDING',nextAttemptAt:new Date(),attempts:0,lastError:null}});
 }
 export function safeGoogleError(error){

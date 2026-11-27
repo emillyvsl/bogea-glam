@@ -5,6 +5,11 @@ datasource db {
   provider = "postgresql"
   url = env("DATABASE_URL")
 }
+model BaileysAuth {
+  id String @id
+  encrypted String @db.Text
+  @@map("baileys_auth")
+}
 model Category {
   id Int @id @default(autoincrement())
   name String @unique
@@ -21,6 +26,7 @@ model Service {
   price Decimal @db.Decimal(10, 2)
   active Boolean @default(true)
   image String @default("")
+  hours Json?
   @@map("services")
 }
 model Professional {
@@ -43,6 +49,8 @@ model Booking {
   clientName String @map("client_name")
   whatsapp String
   clientEmail String? @map("client_email")
+  birthDate DateTime? @db.Date @map("birth_date")
+  birthdayConsent Boolean @default(false) @map("birthday_consent")
   termsAcceptedAt DateTime? @db.Timestamptz(6) @map("terms_accepted_at")
   termsVersion String? @map("terms_version")
   professionalId Int? @map("professional_id")
@@ -53,8 +61,11 @@ model Booking {
   endMinute Int @map("end_minute")
   totalMinutes Int @map("total_minutes")
   totalPrice Decimal @db.Decimal(10, 2) @map("total_price")
+  surcharge Decimal @default(0) @db.Decimal(10, 2)
   deposit Decimal @db.Decimal(10, 2)
   status String @default("Aguardando pagamento")
+  cancellationReason String? @map("cancellation_reason")
+  isTest Boolean @default(false) @map("is_test")
   expiresAt DateTime? @db.Timestamptz(6) @map("expires_at")
   createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
   segments Json @default("[]")
@@ -222,4 +233,17 @@ model BookingEmail {
   createdAt DateTime @default(now()) @db.Timestamptz(6)
   @@index([status, nextAttemptAt])
   @@map("booking_emails")
+}
+
+model BirthdayGreeting {
+  id Int @id @default(autoincrement())
+  year Int
+  aliases String[]
+  status String @default("Enviando")
+  phone String
+  sid String?
+  error String?
+  createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
+  @@index([year])
+  @@map("birthday_greetings")
 }

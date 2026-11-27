@@ -1,0 +1,2 @@
+ALTER TABLE "services" ADD COLUMN "hours" JSONB;
+ALTER TABLE "bookings" ADD COLUMN "surcharge" DECIMAL(10,2) NOT NULL DEFAULT 0;

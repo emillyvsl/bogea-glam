@@ -7,8 +7,8 @@ export function localNow(now = new Date()) {
 export function validDate(date) {
   return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(`${date}T12:00:00Z`)) && new Date(`${date}T12:00:00Z`).toISOString().slice(0,10) === date;
 }
-export function planAppointment(date, start, duration, now = new Date(), configuredHours = salonHours, professionalHours = null) {
-  if (!validDate(date) || !Number.isInteger(start) || start % 60 || !Number.isInteger(duration) || duration <= 0) return null;
+export function planAppointment(date, start, duration, now = new Date(), configuredHours = salonHours, professionalHours = null, startInterval=30) {
+  if (!validDate(date) || !Number.isInteger(start) || start % startInterval || !Number.isInteger(duration) || duration <= 0) return null;
   const current = localNow(now);
   if (date < current.date || (date === current.date && start <= current.minute)) return null;
   const day = new Date(`${date}T12:00:00Z`).getUTCDay();

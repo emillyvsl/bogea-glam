@@ -12,6 +12,18 @@ export async function confirmAction(title,message,confirmButtonText='Confirmar')
   const result=await alerts.fire({icon:'warning',titleText:title,text:message,showCancelButton:true,cancelButtonText:'Cancelar',confirmButtonText,reverseButtons:true,focusCancel:true});
   return result.isConfirmed;
 }
+export async function requestCancellationReason(){
+  const result=await alerts.fire({
+    icon:'warning',titleText:'Confirmar alteração?',
+    text:'O atendimento será cancelado e o horário ficará livre para novas reservas.',
+    input:'textarea',inputLabel:'Motivo do cancelamento',inputPlaceholder:'Informe por que este atendimento está sendo cancelado…',
+    inputAttributes:{maxlength:'1000','aria-label':'Motivo do cancelamento'},
+    inputValidator:value=>value.trim()?undefined:'Informe o motivo do cancelamento.',
+    showCancelButton:true,cancelButtonText:'Voltar',confirmButtonText:'Confirmar cancelamento',reverseButtons:true,
+    customClass:{input:'cancellation-reason-input'}
+  });
+  return result.isConfirmed?result.value.trim():null;
+}
 export async function confirmDeposit(service) {
   const content=document.createElement('div');
   content.className='deposit-alert-content';

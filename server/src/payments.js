@@ -28,6 +28,7 @@ export async function checkout(bookingId, user, retry = false) {
   const payment = await locked(async tx => {
     const booking = await tx.booking.findUnique({ where: { id: bookingId } });
     if (!booking || booking.customerId !== user.id) fail('Reserva não encontrada.',404);
+    if(booking.isTest)fail('Agendamentos de teste não permitem cobranças.',409);
     if (booking.status !== 'Aguardando pagamento' || !booking.expiresAt || booking.expiresAt <= new Date()) fail('A reserva não está mais aguardando pagamento.',409);
     const amount = Math.round(Number(booking.deposit) * 100);
     if (amount < 100) fail('O sinal mínimo para pagamento online é R$ 1,00.');

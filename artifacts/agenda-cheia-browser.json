@@ -1,0 +1,41 @@
+[
+  {
+    "width": 320,
+    "dayReadyMs": 496,
+    "dayCards": 18,
+    "weekCards": 9,
+    "day": true,
+    "week": true,
+    "month": true,
+    "details": true,
+    "professionalSwitch": true,
+    "historyPagination": true,
+    "pageErrors": 0
+  },
+  {
+    "width": 390,
+    "dayReadyMs": 419,
+    "dayCards": 18,
+    "weekCards": 9,
+    "day": true,
+    "week": true,
+    "month": true,
+    "details": true,
+    "professionalSwitch": true,
+    "historyPagination": true,
+    "pageErrors": 0
+  },
+  {
+    "width": 1440,
+    "dayReadyMs": 424,
+    "dayCards": 18,
+    "weekCards": 46,
+    "day": true,
+    "week": true,
+    "month": true,
+    "details": true,
+    "professionalSwitch": true,
+    "historyPagination": true,
+    "pageErrors": 0
+  }
+]

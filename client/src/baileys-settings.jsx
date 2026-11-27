@@ -1,0 +1,42 @@
+import React,{useEffect,useState} from 'react';
+import {api,send} from './api';
+import {showError,showSuccess,confirmAction} from './alerts';
+
+const labels={disconnected:'Desconectado',connecting:'Conectando…',reconnecting:'Reconectando…',qr:'Aguardando conexão',connected:'Conectado'};
+export default function BaileysSettings({root=false}){
+  const [data,setData]=useState(null),[busy,setBusy]=useState(false),[phone,setPhone]=useState(''),[loadError,setLoadError]=useState('');
+  const [destination,setDestination]=useState(''),[text,setText]=useState(''),[result,setResult]=useState('');
+  async function load(){setData(await api('/admin/whatsapp/baileys'));setLoadError('');}
+  useEffect(()=>{
+    let active=true;
+    const refresh=()=>api('/admin/whatsapp/baileys').then(result=>{if(active){setData(result);setLoadError('');}}).catch(e=>{if(active)setLoadError(e.message);});
+    refresh();const timer=setInterval(refresh,4000);return()=>{active=false;clearInterval(timer);};
+  },[]);
+  async function action(work){setBusy(true);try{await work();await load();}catch(e){showError(e.message);}finally{setBusy(false);}}
+  if(!data)return <section className="baileys-settings"><h3>WhatsApp com Baileys</h3>{loadError?<><p className="notice" role="alert">Não foi possível consultar a conexão. Confira se o backend foi atualizado. {loadError}</p><button type="button" className="outline-button" onClick={()=>load().catch(e=>setLoadError(e.message))}>Tentar novamente</button></>:<p>Carregando conexão do WhatsApp…</p>}</section>;
+  const setup=data.setup||{},ready=data.configured&&setup.databaseReady!==false,connected=data.status==='connected';
+  const pending=[
+    [setup.providerSelected??data.configured,'Selecionar Baileys no servidor','Defina WHATSAPP_PROVIDER=baileys e reinicie o backend.'],
+    [setup.keyConfigured??data.configured,'Configurar chave de sessão','Defina BAILEYS_AUTH_ENCRYPTION_KEY com uma chave de 64 caracteres hexadecimais.'],
+    [setup.databaseReady!==false,'Preparar o banco','Aplique a migração e gere o Prisma no backend.'],
+    [connected,'Vincular o WhatsApp do salão','Clique em conectar e use o QR ou o código pelo telefone.']
+  ];
+  return <section className="baileys-settings"><header><h3>WhatsApp com Baileys</h3><span role="status">{labels[data.status]||data.status}{data.number?` · +${data.number}`:''}</span></header>
+    {root&&!connected&&<div className="baileys-checklist"><h4>O que falta para conectar</h4><ol>{pending.map(([done,title,help])=><li key={title} className={done?'complete':''}><strong>{done?'✓ ':''}{title}</strong>{!done&&<small>{help}</small>}</li>)}</ol>
+    {!ready&&<details><summary>Como configurar no servidor</summary><p>Configure o provedor e a chave no ambiente do backend. Aplique a migração, gere o Prisma e reinicie o serviço.</p><pre>WHATSAPP_PROVIDER=baileys{'\n'}BAILEYS_AUTH_ENCRYPTION_KEY=sua_chave_de_64_caracteres{'\n'}BAILEYS_TYPING_DELAY_MS=3000</pre><p>Para gerar a chave, execute no servidor:</p><pre>node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"</pre><p>Na raiz do projeto:</p><pre>npm run db:deploy{'\n'}npm --prefix server run db:generate</pre><small>Mantenha a chave privada e a mesma nos próximos deploys. No Windows, pare o backend antes de gerar o Prisma.</small></details>}</div>}
+    {loadError&&<p className="notice" role="alert">{loadError}</p>}{data.error&&<p className="notice" role="alert">{data.error}</p>}
+    {data.qr&&<div className="baileys-qr"><img src={data.qr} width="280" height="280" alt="QR code para conectar o WhatsApp do salão"/><p>No WhatsApp, abra Configurações → Dispositivos conectados → Conectar dispositivo e escaneie este código.</p></div>}
+    {data.status==='qr'&&<form onSubmit={e=>{e.preventDefault();action(()=>send('/admin/whatsapp/baileys/pairing',{phone}));}}><label>Conectar pelo próprio telefone<input type="tel" required value={phone} onChange={e=>setPhone(e.target.value)} placeholder="55 + DDD + número do salão"/></label><button type="submit" className="outline-button" disabled={busy}>Gerar código de conexão</button></form>}
+    {data.code&&<div className="baileys-pairing"><strong>{data.code}</strong><p>No WhatsApp, escolha conectar dispositivo usando número de telefone e digite este código.</p></div>}
+    <div className="google-actions"><button type="button" className="gold-button" disabled={busy||!ready||['connected','connecting','reconnecting','qr'].includes(data.status)} onClick={()=>action(()=>send('/admin/whatsapp/baileys/connect',{}))}>Conectar WhatsApp</button>
+    {root&&data.status!=='disconnected'&&<button type="button" className="outline-button" disabled={busy} onClick={()=>action(async()=>{if(await confirmAction('Desconectar WhatsApp?','As mensagens ficarão na fila até uma nova conexão.','Desconectar'))await send('/admin/whatsapp/baileys',{},'DELETE');})}>Desconectar</button>}</div>
+    {root&&<><form className="baileys-message" onSubmit={e=>{e.preventDefault();setResult('');action(async()=>{const response=await send('/admin/whatsapp/baileys/message',{phone:destination,text});setResult(response.message);showSuccess('Mensagem aceita pelo Baileys.');});}}>
+      <h3>Enviar mensagem</h3><p>{connected?'Escolha o destino e escreva sua mensagem.':'Conecte o WhatsApp acima para liberar o envio.'}</p>
+      <fieldset disabled={busy||!connected||!ready}><label>WhatsApp de destino<input type="tel" required autoComplete="tel" value={destination} onChange={e=>setDestination(e.target.value)} placeholder="(68) 99999-9999"/></label><label>Mensagem<textarea required rows={5} maxLength={2000} value={text} onChange={e=>setText(e.target.value)} placeholder="Escreva a mensagem para a cliente…"/></label><small>{text.length}/2000 caracteres · Digitando por {data.typingDelayMs/1000} segundos antes do envio.</small><button className="gold-button" disabled={!text.trim()}>{busy?'Enviando…':'Enviar pelo WhatsApp'}</button></fieldset>
+      {result&&<p role="status">{result}</p>}
+    </form><p className="baileys-privacy">Sem respostas automáticas nem marcação de mensagens como lidas.</p>
+    {data.lastSend&&<div className="baileys-checklist" role="status"><strong>Último envio · destino {data.lastSend.destination}</strong><p>{({sending:'Preparando e enviando…',accepted:'Aceita pelo Baileys. Aguardando confirmação do WhatsApp.',server_ack:'Recebida pelo servidor do WhatsApp. Aguardando entrega ao telefone.',delivered:'Entrega confirmada pelo WhatsApp.',failed:'Falha no envio.',uncertain:'Envio inconclusivo. Confira o destino antes de repetir.'})[data.lastSend.status]}</p>{data.lastSend.error&&<p>{data.lastSend.error}</p>}{['accepted','server_ack'].includes(data.lastSend.status)&&<small>Se a mensagem não chegar, confira se o número de destino está correto e se o telefone está conectado à internet.</small>}</div>}
+    </>}
+    {!root&&!ready&&<p role="status">A conexão precisa ser preparada pelo administrador root.</p>}
+  </section>;
+}

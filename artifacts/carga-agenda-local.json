@@ -1,0 +1,136 @@
+{
+  "professionalId": 3,
+  "name": "Vitoria Bogea",
+  "email": "emillyvslimm@gmail.com",
+  "month": "2026-11",
+  "created": 406,
+  "realBookingsPreserved": 1,
+  "services": 25,
+  "days": [
+    {
+      "date": "2026-11-01",
+      "created": 0
+    },
+    {
+      "date": "2026-11-02",
+      "created": 16
+    },
+    {
+      "date": "2026-11-03",
+      "created": 17
+    },
+    {
+      "date": "2026-11-04",
+      "created": 17
+    },
+    {
+      "date": "2026-11-05",
+      "created": 16
+    },
+    {
+      "date": "2026-11-06",
+      "created": 19
+    },
+    {
+      "date": "2026-11-07",
+      "created": 13
+    },
+    {
+      "date": "2026-11-08",
+      "created": 0
+    },
+    {
+      "date": "2026-11-09",
+      "created": 17
+    },
+    {
+      "date": "2026-11-10",
+      "created": 16
+    },
+    {
+      "date": "2026-11-11",
+      "created": 17
+    },
+    {
+      "date": "2026-11-12",
+      "created": 17
+    },
+    {
+      "date": "2026-11-13",
+      "created": 18
+    },
+    {
+      "date": "2026-11-14",
+      "created": 13
+    },
+    {
+      "date": "2026-11-15",
+      "created": 0
+    },
+    {
+      "date": "2026-11-16",
+      "created": 17
+    },
+    {
+      "date": "2026-11-17",
+      "created": 17
+    },
+    {
+      "date": "2026-11-18",
+      "created": 16
+    },
+    {
+      "date": "2026-11-19",
+      "created": 17
+    },
+    {
+      "date": "2026-11-20",
+      "created": 18
+    },
+    {
+      "date": "2026-11-21",
+      "created": 14
+    },
+    {
+      "date": "2026-11-22",
+      "created": 0
+    },
+    {
+      "date": "2026-11-23",
+      "created": 16
+    },
+    {
+      "date": "2026-11-24",
+      "created": 17
+    },
+    {
+      "date": "2026-11-25",
+      "created": 17
+    },
+    {
+      "date": "2026-11-26",
+      "created": 12
+    },
+    {
+      "date": "2026-11-27",
+      "created": 19
+    },
+    {
+      "date": "2026-11-28",
+      "created": 14
+    },
+    {
+      "date": "2026-11-29",
+      "created": 0
+    },
+    {
+      "date": "2026-11-30",
+      "created": 16
+    }
+  ],
+  "sampleDate": "2026-11-23",
+  "prefix": "BG-TESTE-CARGA-202611-P3-",
+  "url": "http://localhost:5173/admin?data=2026-11-23&profissional=3",
+  "externalQueues": 0,
+  "cleanup": "npm run demo:agenda:local -- --employee=emillyvslimm@gmail.com --month=2026-11 --cleanup"
+}

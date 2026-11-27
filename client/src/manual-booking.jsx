@@ -2,14 +2,15 @@ import {formatWhatsApp} from './phone';
 import BookingCalendar from './booking-calendar';
 import React,{useEffect,useState} from 'react';
 import {Search,X,Plus,ChevronDown} from 'lucide-react';
-import {api,money,dateLabel} from './api';
+import {api,money,dateLabel,time} from './api';
 
 const normalized=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 export default function ManualBooking({workspace,save,onCancel}){
-  const [form,setForm]=useState({clientName:'',whatsapp:'',clientEmail:'',serviceIds:[],professionalId:'',date:'',startMinute:null,whatsappConsent:false,depositReceived:false});
+  const [form,setForm]=useState({clientName:'',birthDate:'',birthdayConsent:false,whatsapp:'',clientEmail:'',serviceIds:[],professionalId:'',date:'',startMinute:null,whatsappConsent:false,depositReceived:false});
   const [slots,setSlots]=useState([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[query,setQuery]=useState(''),[refresh,setRefresh]=useState(0);
-  const services=workspace.services.filter(s=>s.active),selected=services.filter(s=>form.serviceIds.includes(s.id));
+  const services=workspace.services.filter(s=>s.active),selected=form.serviceIds.map(id=>services.find(s=>s.id===id)).filter(Boolean);
   const eligible=workspace.professionals.filter(p=>p.active&&(p.allServices||form.serviceIds.every(id=>p.serviceIds.includes(id))));
+  const chosenSlot=slots.find(value=>value.start===form.startMinute);
   const serviceKey=form.serviceIds.join(',');
   const filtered=services.filter(s=>normalized(`${s.name} ${s.category}`).includes(normalized(query)));
   function toggleService(id){
@@ -33,14 +34,14 @@ export default function ManualBooking({workspace,save,onCancel}){
   async function submit(event){
     event.preventDefault();
     if(!slots.some(s=>s.start===form.startMinute)){setError('Escolha um horário disponível antes de confirmar.');return;}
-    if(await save('/bookings/manual',{...form,professionalId:Number(form.professionalId)})){
-      setForm(current=>({...current,clientName:'',whatsapp:'',clientEmail:'',startMinute:null,whatsappConsent:false,depositReceived:false}));setRefresh(value=>value+1);
+    if(await save('/bookings/manual',{...form,expectedTotalPrice:chosenSlot?.totalPrice,professionalId:Number(form.professionalId)})){
+      setForm(current=>({...current,clientName:'',birthDate:'',birthdayConsent:false,whatsapp:'',clientEmail:'',startMinute:null,whatsappConsent:false,depositReceived:false}));setRefresh(value=>value+1);
     }
   }
   return <form className="editor manual-booking" onSubmit={submit}><h3 className="manual-section-title">Dados da cliente</h3>
 
     <div className="form-grid"><label>Cliente<input placeholder="Nome completo" autoComplete="name" required value={form.clientName} onChange={e=>setForm({...form,clientName:e.target.value})}/></label><label>WhatsApp com DDD<input placeholder="(68) 99999-9999" autoComplete="tel" type="tel" inputMode="numeric" pattern="\([0-9]{2}\) [0-9]{4,5}-[0-9]{4}" title="Informe o DDD e o número do WhatsApp" required value={form.whatsapp} onChange={e=>setForm({...form,whatsapp:formatWhatsApp(e.target.value)})}/></label></div>
-    <label>E-mail da cliente (opcional)<input placeholder="cliente@email.com" autoComplete="email" type="email" maxLength={254} value={form.clientEmail} onChange={e=>setForm({...form,clientEmail:e.target.value})}/></label>
+    <label>Data de nascimento<input type="date" required autoComplete="bday" value={form.birthDate||''} onChange={e=>setForm({...form,birthDate:e.target.value})}/></label><label className="check-label"><input type="checkbox" checked={form.birthdayConsent===true} onChange={e=>setForm({...form,birthdayConsent:e.target.checked})}/>Cliente autoriza receber felicitações de aniversário pelo WhatsApp.</label><label>E-mail da cliente (opcional)<input placeholder="cliente@email.com" autoComplete="email" type="email" maxLength={254} value={form.clientEmail} onChange={e=>setForm({...form,clientEmail:e.target.value})}/></label>
     <fieldset className="manual-service-picker"><legend className="manual-section-title">Serviços do atendimento</legend>
       <div className="manual-service-field">
         <label className="manual-service-add"><Plus size={18} aria-hidden="true"/><span>{selected.length?'Adicionar outro serviço':'Escolher serviço'}</span><ChevronDown size={17} aria-hidden="true"/><select aria-label="Adicionar serviço" value="" onChange={e=>{const id=Number(e.target.value);if(!id)return;toggleService(id);setQuery('');}}>
@@ -57,8 +58,8 @@ export default function ManualBooking({workspace,save,onCancel}){
     {!!serviceKey&&!!form.professionalId&&<div className="manual-calendar"><BookingCalendar key={form.professionalId+':'+serviceKey+':'+refresh} professionalId={form.professionalId} serviceId={serviceKey} selected={form.date} onChoose={date=>setForm(current=>({...current,date,startMinute:null}))} onMonthChange={()=>setForm(current=>({...current,date:'',startMinute:null}))}/></div>}
     {!!form.date&&<p className="manual-selected-date">Data selecionada: <strong>{dateLabel(form.date)}</strong></p>}
     {!!form.serviceIds.length&&!eligible.length&&<p role="status">Nenhuma profissional ativa realiza todos os serviços selecionados. Revise a seleção ou o cadastro da equipe.</p>}
-    <fieldset className="manual-time-picker"><legend>Horários disponíveis</legend>{busy?<p role="status">Buscando horários…</p>:error?<p role="alert">{error}</p>:!form.serviceIds.length||!form.professionalId?<p>Selecione os serviços e a profissional para consultar os horários.</p>:!form.date?<p>Escolha a data do atendimento.</p>:slots.length?<div className="slots">{slots.map(s=><button type="button" aria-pressed={form.startMinute===s.start} className={form.startMinute===s.start?'slot selected':'slot'} key={s.start} onClick={()=>setForm({...form,startMinute:s.start})}>{s.label}<small>até {s.endLabel}</small></button>)}</div>:<p role="status">Não há horários disponíveis nesta data para os serviços selecionados. Escolha outra data.</p>}{!!serviceKey&&!!form.professionalId&&!!form.date&&!busy&&<button type="button" className="outline-button" onClick={()=>setRefresh(value=>value+1)}>Atualizar horários</button>}</fieldset>
-    <div className="manual-options"><label className="check-label"><input type="checkbox" checked={form.whatsappConsent} onChange={e=>setForm({...form,whatsappConsent:e.target.checked})}/>Cliente autorizou mensagens no WhatsApp</label>
+    <fieldset className="manual-time-picker"><legend>Horários disponíveis</legend>{busy?<p role="status">Buscando horários…</p>:error?<p role="alert">{error}</p>:!form.serviceIds.length||!form.professionalId?<p>Selecione os serviços e a profissional para consultar os horários.</p>:!form.date?<p>Escolha a data do atendimento.</p>:slots.length?<div className="slots">{slots.map(s=><button type="button" aria-pressed={form.startMinute===s.start} className={form.startMinute===s.start?'slot selected':'slot'} key={s.start} onClick={()=>setForm({...form,startMinute:s.start})}>{s.label}<small>até {s.endLabel}</small>{s.surcharge>0&&<small>+ {money(s.surcharge)} de horário extra</small>}</button>)}</div>:<p role="status">Não há horários disponíveis nesta data para os serviços selecionados. Escolha outra data.</p>}{!!serviceKey&&!!form.professionalId&&!!form.date&&!busy&&<button type="button" className="outline-button" onClick={()=>setRefresh(value=>value+1)}>Atualizar horários</button>}</fieldset>
+    {chosenSlot&&<p className="service-surcharge">Total: {money(chosenSlot.totalPrice)}{chosenSlot.surcharge>0?` (inclui ${money(chosenSlot.surcharge)} de taxa)`:""}.</p>}{chosenSlot?.serviceSegments?.length>1&&<div className="service-order-summary"><strong>Ordem dos serviços</strong>{chosenSlot.serviceSegments.map((part,index)=><p key={index}>{part.name}: {time(part.start)}–{time(part.end)}{part.surcharge>0?` · + ${money(part.surcharge)} de horário extra`:""}</p>)}</div>}<div className="manual-options"><label className="check-label"><input type="checkbox" checked={form.whatsappConsent} onChange={e=>setForm({...form,whatsappConsent:e.target.checked})}/>Cliente autorizou mensagens no WhatsApp</label>
     <label className="check-label"><input type="checkbox" checked={form.depositReceived} onChange={e=>setForm({...form,depositReceived:e.target.checked})}/>Sinal recebido por outro meio</label>
     </div><div className="manual-submit"><small>O atendimento será confirmado diretamente na agenda.</small><button className="primary-button" disabled={form.startMinute===null||busy||!!error||!form.serviceIds.length||!form.professionalId}>Confirmar atendimento</button><button type="button" className="outline-button" onClick={onCancel}>Cancelar</button></div>
   </form>;
