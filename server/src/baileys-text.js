@@ -1,3 +1,4 @@
+import {studioAddress} from './studio-address.js';
 export function bookingWhatsAppText(booking,kind){
   const hour=String(Math.floor(booking.startMinute/60)).padStart(2,'0');
   const minute=booking.startMinute%60;
@@ -10,7 +11,8 @@ export function bookingWhatsAppText(booking,kind){
     `Oi, ${booking.clientName}! Seu horário com ${professional} está confirmado. ✨`,
     '',
     `*Serviços:* ${services}`,
-    `*Data:* ${date}, às ${time} (horário de Rio Branco)`
+    `*Data:* ${date}, às ${time} (horário de Rio Branco)`,
+    `*Endereço:* ${studioAddress}`
   ].join('\n');
   if(kind==='cancellation-client'){
     title='Agendamento cancelado';
@@ -29,6 +31,7 @@ export function bookingWhatsAppText(booking,kind){
     title='Seu horário é daqui a pouco';
     body=`Oi, ${booking.clientName}! Seu atendimento de *${services}* com ${professional} é hoje, *às ${time} (horário de Rio Branco)*. Até já! ✨`;
   }
+  if(kind.startsWith('reminder'))body+=`\n\n*Endereço:* ${studioAddress}`;
   return [
     `*Bogéa Glam | ${title}*`,
     '',

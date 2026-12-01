@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {studioAddress} from './studio-address.js';
 import {prisma} from './db.js';
 import {frontendOrigin} from './config.js';
 
@@ -9,7 +10,7 @@ export function confirmationEmail(booking,salon={},professional={}){
   const date=new Intl.DateTimeFormat('pt-BR',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(booking.bookingDate);
   const time=m=>`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
   const rows=[['Serviço',booking.serviceNames.join(' + ')],['Profissional',professional.name||'Profissional do salão'],['Data',date],['Horário',`${time(booking.startMinute)} às ${time(booking.endMinute)} · Rio Branco`],['Protocolo',booking.protocol]];
-  if(salon.address)rows.push(['Local',salon.address]);
+  rows.push(['Local',salon.address||studioAddress]);
   const payment=booking.paid?'Pagamento do sinal confirmado':'Atendimento confirmado pelo salão';
   const paymentText=booking.paid?'Seu sinal foi recebido e será descontado do valor total do atendimento.':'A confirmação do atendimento não significa quitação. Consulte o salão sobre os valores pendentes.';
   const automatic='Este e-mail foi enviado automaticamente pelo sistema de agendamentos do Bogéa Glam. Por favor, não responda a esta mensagem.';

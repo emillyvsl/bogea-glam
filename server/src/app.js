@@ -1,3 +1,4 @@
+import {birthdayContacts} from './birthdays.js';
 import {registerGoogleCalendar} from './google-calendar-routes.js';
 import {queueGoogleCalendar} from './google-calendar.js';
 import {registerPaymentEvents} from './payment-events.js';
@@ -29,6 +30,17 @@ registerAuth(app);
 registerGoogleCalendar(app);
 registerUploads(app);
 registerBaileys(app,requireRoot,requireAdmin);
+app.get('/api/admin/clients/search',requireAdmin,async(req,res)=>{
+  const normalize=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+  const query=normalize(cleanText(req.query.q,120));
+  if(query.length<2)return res.json({clients:[]});
+  const bookings=await prisma.booking.findMany({where:{isTest:false},select:{id:true,clientName:true,whatsapp:true,clientEmail:true,birthDate:true,birthdayConsent:true,whatsappConsent:true},orderBy:{id:'desc'}});
+  const clients=birthdayContacts(bookings).filter(group=>group.bookings.some(b=>normalize(b.clientName).includes(query))).map(group=>{
+    const latest=group.latest;
+    return {id:latest.id,name:latest.clientName,whatsapp:latest.whatsapp,email:latest.clientEmail||'',birthDate:group.birth?dateString(group.birth):'',birthdayConsent:latest.birthdayConsent,whatsappConsent:latest.whatsappConsent};
+  }).sort((a,b)=>Number(normalize(b.name).startsWith(query))-Number(normalize(a.name).startsWith(query))||a.name.localeCompare(b.name,'pt-BR')).slice(0,10);
+  res.json({clients});
+});
 app.get('/api/health', async (_req,res) => { await prisma.$queryRaw`SELECT 1`; res.json({ ok: true }); });
 const protocolAttempts=new Map();
 app.post('/api/bookings/lookup',async(req,res)=>{

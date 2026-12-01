@@ -52,7 +52,7 @@ export async function createBooking(body, user, manual = false) {
   if(!manual&&(body.termsAccepted!==true||body.termsVersion!=='2026-11-08'))fail('Leia e aceite a versão atual dos Termos de Uso para reservar.');
   const { date, professionalId, serviceIds, startMinute } = body;
   const clientName = cleanText(body.clientName,120), whatsapp = phone(body.whatsapp);
-  const birthDate=validateBirthDate(body.birthDate);
+  const birthDate=manual&&(body.birthDate==null||body.birthDate==='')?null:validateBirthDate(body.birthDate);
   const clientEmail=cleanText(body.clientEmail,254).toLowerCase();
   if(!manual&&!clientEmail)fail('Informe o e-mail da cliente para reservar.');
   if(clientEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail))fail(manual?'Informe um e-mail válido ou deixe o campo vazio.':'Informe um e-mail válido para reservar.');
