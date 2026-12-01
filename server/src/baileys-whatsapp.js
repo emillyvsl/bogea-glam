@@ -1,5 +1,9 @@
 import {isRoot} from './auth.js';
-import makeWASocket,{DisconnectReason,Browsers} from '@whiskeysockets/baileys';
+import makeWASocket, {
+  Browsers,
+  DisconnectReason,
+  fetchLatestWaWebVersion,
+} from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import {prisma} from './db.js';
@@ -31,7 +35,14 @@ export function createBaileys({db=prisma,makeSocket=makeWASocket,loadAuth=databa
       await cleanup;
       auth=await loadAuth(db);
       const store=auth;
-      const current=makeSocket({auth:store.state,logger:pino({level:'silent'}),browser:Browsers.ubuntu('Chrome'),markOnlineOnConnect:false,syncFullHistory:false,shouldSyncHistoryMessage:()=>false,connectTimeoutMs:20000,defaultQueryTimeoutMs:20000,
+      const waWeb = await fetchLatestWaWebVersion({
+        signal: AbortSignal.timeout(8000),
+      });
+      console.info('[baileys] versão WhatsApp Web', {
+        origem: waWeb.isLatest ? 'consulta ao WhatsApp' : 'padrão do pacote',
+        versao: waWeb.version.join('.'),
+      });
+      const current=makeSocket({auth:store.state,version:waWeb.version,logger:pino({level:'silent'}),browser:Browsers.ubuntu('Chrome'),markOnlineOnConnect:false,syncFullHistory:false,shouldSyncHistoryMessage:()=>false,connectTimeoutMs:20000,defaultQueryTimeoutMs:20000,
         getMessage:async key=>{const item=outgoing.get(key.id);return item&&Date.now()-item.time<=3600000?item.message:undefined;}
       });
       socket=current;
