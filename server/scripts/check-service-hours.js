@@ -38,12 +38,27 @@ try{
   assert.equal(slots.find(s=>s.start===1020).surcharge,0);
   assert.equal(slots.find(s=>s.start===1080).totalPrice,120);
   assert.equal(slots.find(s=>s.start===1080).deposit,36);
-  const booking={birthDate:'2000-01-01',clientName:'Cliente de teste',whatsapp:'68999999999',professionalId:professional.id,serviceIds:[service.id],date:'2031-11-14',startMinute:1080,whatsappConsent:false,surcharge:0};
+  const booking={internalNotes:'Permuta; indicada pela Maria',birthDate:'2000-01-01',clientName:'Cliente de teste',whatsapp:'68999999999',professionalId:professional.id,serviceIds:[service.id],date:'2031-11-14',startMinute:1080,whatsappConsent:false,surcharge:0};
   await request('/bookings/manual',{...booking,expectedTotalPrice:100},409);
   for(const birthDate of ['2001-02-29', '2999-01-01'])await request('/bookings/manual',{...booking,birthDate},400);
   const result=await request('/bookings/manual',{...booking,expectedTotalPrice:120},201);
   assert.equal((await prisma.booking.findUnique({where:{id:result.bookingId}})).birthDate.toISOString().slice(0,10),'2000-01-01');
   const saved=await prisma.booking.findUnique({where:{id:result.bookingId}});
+  assert.equal(saved.internalNotes,booking.internalNotes);
+  const notesPath='/bookings/'+saved.id+'/notes';
+  for(const internalNotes of [123,'x'.repeat(2001)])await request(notesPath,{internalNotes},400,'PATCH');
+  await request(notesPath,{internalNotes:'  Indicada pela Maria  '},200,'PATCH');
+  assert.equal((await prisma.booking.findUnique({where:{id:saved.id}})).internalNotes,'Indicada pela Maria');
+  await request(notesPath,{internalNotes:''},200,'PATCH');
+  assert.equal((await prisma.booking.findUnique({where:{id:saved.id}})).internalNotes,null);
+  assert.equal((await fetch(base+notesPath,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({internalNotes:'forbidden'})})).status,401);
+  await request(notesPath,{internalNotes:booking.internalNotes},200,'PATCH');
+
+  assert.equal((await request('/bookings')).find(b=>b.id===saved.id).internal_notes,booking.internalNotes);
+  const {presentBooking}=await import('../src/salon.js');
+  assert.equal('internal_notes' in presentBooking(saved),false);
+  for(const internalNotes of ['x'.repeat(2001),123])await request('/bookings/manual',{...booking,internalNotes},400);
+
   const noBirthday=await request('/bookings/manual',{...booking,birthDate:'',date:'2031-11-13',startMinute:600,expectedTotalPrice:100},201);
   assert.equal((await prisma.booking.findUnique({where:{id:noBirthday.bookingId}})).birthDate,null);
   const suggestions=await request('/admin/clients/search?q=CLIENTE');

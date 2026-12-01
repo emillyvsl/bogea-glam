@@ -64,6 +64,7 @@ model Booking {
   surcharge Decimal @default(0) @db.Decimal(10, 2)
   deposit Decimal @db.Decimal(10, 2)
   status String @default("Aguardando pagamento")
+  internalNotes String? @map("internal_notes")
   cancellationReason String? @map("cancellation_reason")
   isTest Boolean @default(false) @map("is_test")
   expiresAt DateTime? @db.Timestamptz(6) @map("expires_at")

@@ -98,7 +98,7 @@ app.post('/api/bookings/manual', requireAdmin, async (req,res) => {
 app.get('/api/bookings', requireUser, async (req,res) => {
   const where = isManagement(req.user) ? {} : req.user.role === 'EMPLOYEE' ? { professionalId: req.user.professional.id } : { customerId: req.user.id };
   const bookings = await prisma.booking.findMany({ where, include: { professional: true }, orderBy: [{ bookingDate: 'asc' },{ startMinute: 'asc' }] });
-  res.json(bookings.map(b => presentBooking(b,!isRoot(req.user))));
+  res.json(bookings.map(b => ({...presentBooking(b,!isRoot(req.user)),...(isManagement(req.user)||req.user.role==='EMPLOYEE'?{internal_notes:b.internalNotes||null}:{})})));
 });
 async function reservationSnapshot(id,user) {
   await reconcileInterruptedCheckouts();
@@ -126,6 +126,14 @@ app.post('/api/bookings/:id/cancel',requireBookingUser,async(req,res)=>{
    const cancelled=await tx.booking.update({where:{id},data:{status:'Cancelado',expiresAt:null}});
    await queueCancellation(tx,cancelled);
  });res.json({ok:true,status:'Cancelado'});scheduleNotificationDispatch();
+});
+app.patch('/api/bookings/:id/notes',requireAdmin,async(req,res)=>{
+  const id=Number(req.params.id);
+  if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:'Agendamento inválido.'});
+  if(typeof req.body.internalNotes!=='string'||req.body.internalNotes.trim().length>2000)return res.status(400).json({error:'A observação deve ter até 2.000 caracteres.'});
+  const result=await prisma.booking.updateMany({where:{id},data:{internalNotes:req.body.internalNotes.trim()||null}});
+  if(!result.count)return res.status(404).json({error:'Agendamento não encontrado.'});
+  res.json({ok:true});
 });
 app.patch('/api/bookings/:id/status', requireStaff, async (req,res) => {
   const id = Number(req.params.id); if (!Number.isInteger(id)) fail('Atendimento inválido.');

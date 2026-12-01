@@ -52,6 +52,8 @@ export async function createBooking(body, user, manual = false) {
   if(!manual&&(body.termsAccepted!==true||body.termsVersion!=='2026-11-08'))fail('Leia e aceite a versão atual dos Termos de Uso para reservar.');
   const { date, professionalId, serviceIds, startMinute } = body;
   const clientName = cleanText(body.clientName,120), whatsapp = phone(body.whatsapp);
+  if(manual&&body.internalNotes!=null&&(typeof body.internalNotes!=='string'||body.internalNotes.trim().length>2000))fail('A observa\u00e7\u00e3o deve ter at\u00e9 2.000 caracteres.');
+  const internalNotes=manual?cleanText(body.internalNotes,2000)||null:null;
   const birthDate=manual&&(body.birthDate==null||body.birthDate==='')?null:validateBirthDate(body.birthDate);
   const clientEmail=cleanText(body.clientEmail,254).toLowerCase();
   if(!manual&&!clientEmail)fail('Informe o e-mail da cliente para reservar.');
@@ -64,7 +66,7 @@ export async function createBooking(body, user, manual = false) {
     if (!plan) fail('Este horário não está disponível. Atualize a consulta.',409);
     if(body.expectedTotalPrice!==undefined&&(!Number.isFinite(body.expectedTotalPrice)||Math.round(body.expectedTotalPrice*100)!==Math.round(plan.totalPrice*100)))fail('O valor deste horário mudou. Atualize os horários antes de confirmar.',409);
     const booking=await tx.booking.create({ data: {
-      clientName, whatsapp, birthDate, birthdayConsent:body.birthdayConsent===true, clientEmail:clientEmail||null, termsAcceptedAt:manual?null:new Date(),termsVersion:manual?null:'2026-11-08', customerId: manual ? null : user.id, professionalId, serviceIds,
+      clientName, whatsapp, internalNotes, birthDate, birthdayConsent:body.birthdayConsent===true, clientEmail:clientEmail||null, termsAcceptedAt:manual?null:new Date(),termsVersion:manual?null:'2026-11-08', customerId: manual ? null : user.id, professionalId, serviceIds,
       serviceNames: ctx.services.map(s => s.name), bookingDate: ctx.bookingDate,
       startMinute, endMinute: plan.end, segments: plan.segments, totalMinutes: ctx.duration,
       totalPrice: plan.totalPrice, surcharge:plan.surcharge, deposit: plan.deposit,
