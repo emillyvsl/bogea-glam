@@ -57,6 +57,11 @@ export function createBaileys({db=prisma,makeSocket=makeWASocket,loadAuth=databa
         if(update.connection==='close'){
           socket=null;qr=null;code=null;status='disconnected';
           const reason=update.lastDisconnect?.error?.output?.statusCode;
+          console.warn('[baileys] conexão fechada', {
+            statusCode: reason ?? null,
+            motivo: DisconnectReason[reason] ?? 'sem código',
+            tentativasAnteriores: attempt,
+          });
           cleanup=store.close();
           if(reason===DisconnectReason.loggedOut){
             stopped=true;error='Sessão encerrada no WhatsApp. Conecte novamente.';
@@ -69,7 +74,13 @@ export function createBaileys({db=prisma,makeSocket=makeWASocket,loadAuth=databa
       });
       return snapshot();
     })();
-    try{return await starting;}catch(e){status='disconnected';fail();throw new Error(error);}finally{starting=null;}
+    try{return await starting;}catch(e){
+      console.error('[baileys] falha ao iniciar conexão', {
+        tipo: e?.name,
+        codigo: e?.code,
+      });
+      status='disconnected';fail();throw new Error(error);
+    }finally{starting=null;}
   }
   async function disconnect(){
     stopped=true;clearTimeout(retry);
