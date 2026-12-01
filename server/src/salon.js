@@ -77,7 +77,7 @@ export async function createBooking(body, user, manual = false) {
 }
 export function presentBooking(b, employee = false) {
   const status = b.status === 'Aguardando pagamento' && (!b.expiresAt || b.expiresAt <= new Date()) ? 'Expirado' : b.status;
-  const result = { id: b.id, protocol:b.protocol, client_name: b.clientName, client_email:b.clientEmail, birth_date:b.birthDate?dateString(b.birthDate):null, whatsapp: b.whatsapp, booking_date: dateString(b.bookingDate), professional_id: b.professionalId, professional_name: b.professional?.name, services: b.serviceNames, start: minutesToTime(b.startMinute), end: minutesToTime(b.endMinute), start_minute: b.startMinute, end_minute: b.endMinute, segments: b.segments, status, expires_at: b.expiresAt, whatsapp_consent: b.whatsappConsent };
+  const result = { id: b.id, protocol:b.protocol, created_at:b.createdAt?.toISOString(), client_name: b.clientName, client_email:b.clientEmail, birth_date:b.birthDate?dateString(b.birthDate):null, whatsapp: b.whatsapp, booking_date: dateString(b.bookingDate), professional_id: b.professionalId, professional_name: b.professional?.name, services: b.serviceNames, start: minutesToTime(b.startMinute), end: minutesToTime(b.endMinute), start_minute: b.startMinute, end_minute: b.endMinute, segments: b.segments, status, expires_at: b.expiresAt, whatsapp_consent: b.whatsappConsent };
   result.cancellation_reason=b.cancellationReason||null;
   result.is_test=b.isTest===true;
   return employee ? result : { ...result, total_price: Number(b.totalPrice), surcharge:Number(b.surcharge||0), deposit: Number(b.deposit), paid: b.paid };

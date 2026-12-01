@@ -88,27 +88,4 @@ export function AgendaView({bookings,workspace,user,onNew,onTeam,renderBooking,o
   </div>;
 }
 
-export function ClientsView({bookings}) {
-  const [search,setSearch]=useState(''),[selected,setSelected]=useState(null);
-  const grouped=new Map();
-  for(const b of bookings){const key=b.whatsapp.replace(/\D/g,'');if(!grouped.has(key))grouped.set(key,{name:b.client_name,phone:b.whatsapp,bookings:[]});grouped.get(key).bookings.push(b);}
-  const clients=[...grouped.values()].filter(c=>`${c.name} ${c.phone}`.toLowerCase().includes(search.toLowerCase()));
-  return <section className="editor clients-panel"><label>Buscar por nome ou WhatsApp<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Encontre um cliente…"/></label>{clients.length?<div className="client-grid">{clients.map(c=><button key={c.phone} className={`client-card ${selected===c.phone?'selected':''}`} onClick={()=>setSelected(selected===c.phone?null:c.phone)}><span className="client-initial">{c.name[0]}</span><strong>{c.name}</strong><small>{c.phone} · {c.bookings.length} atendimento(s)</small>{selected===c.phone&&<div className="client-history">{c.bookings.map(b=><p key={b.id}>{b.booking_date.split('-').reverse().join('/')} · {b.start}<br/>{b.services.join(', ')}<br/><span>{b.status}</span></p>)}</div>}</button>)}</div>:<p className="calendar-empty">Nenhum cliente encontrado.</p>}</section>;
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+export {default as ClientsView} from './clients-view';
