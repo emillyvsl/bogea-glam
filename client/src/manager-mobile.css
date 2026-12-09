@@ -176,3 +176,24 @@
 .manager-shell .booking-internal-notes{display:block;margin:12px 0;padding:12px 14px;border:1px solid #eed27a;border-left:4px solid #d3a320;border-radius:10px;background:#fff6d6;color:#715313;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}.manager-shell .booking-internal-notes strong{color:#63470b}
 
 .manager-shell .booking-actions{display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:8px;width:100%;max-width:none}.manager-shell .booking-actions>button,.manager-shell .booking-actions>a{display:inline-flex;align-items:center;justify-content:center;flex:0 1 auto;width:auto;min-height:44px;margin:0;padding:10px 14px;text-align:center;white-space:normal}
+
+.booking-reschedule{display:grid;gap:12px;margin:16px 0;padding:16px;border:1px solid #e4dfd4;border-radius:10px}.booking-reschedule h4{margin:0}.manager-shell .booking-reschedule input,.manager-shell .booking-reschedule select{width:100%;min-height:44px;padding:10px;border:1px solid #dce1e7;border-radius:10px;background:#fff;font:inherit}
+
+.manager-shell .outline-button.booking-reschedule-button {
+  background: #f7ecd9;
+  border-color: #d9bb85;
+  color: #69491d;
+}
+.manager-shell .outline-button.booking-reschedule-button:hover {
+  background: #efddbd;
+  border-color: #bc9451;
+}
+.manager-shell .outline-button.booking-notes-button {
+  background: #e7f2ee;
+  border-color: #a9c7bc;
+  color: #24564a;
+}
+.manager-shell .outline-button.booking-notes-button:hover {
+  background: #d5e9e1;
+  border-color: #81ae9f;
+}

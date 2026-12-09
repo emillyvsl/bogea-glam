@@ -1,14 +1,14 @@
 import React,{useEffect,useState} from 'react';
 import {ChevronLeft,ChevronRight,RefreshCw} from 'lucide-react';
 import {api,today,dateLabel} from './api';
-export default function BookingCalendar({professionalId,serviceId,selected,onChoose,onMonthChange=()=>{}}) {
+export default function BookingCalendar({professionalId,serviceId,selected,onChoose,onMonthChange=()=>{},admin=false,serviceDurations}) {
   const [month,setMonth]=useState((selected||today()).slice(0,7)),[days,setDays]=useState([]),[loading,setLoading]=useState(true),[error,setError]=useState(''),[refresh,setRefresh]=useState(0);
   useEffect(()=>{const focus=()=>setRefresh(v=>v+1);window.addEventListener('focus',focus);return()=>window.removeEventListener('focus',focus);},[]);
   useEffect(()=>{
     const controller=new AbortController();setLoading(true);setError('');setDays([]);
-    api(`/availability/dates?month=${month}&professionalId=${professionalId}&serviceIds=${serviceId}`,{signal:controller.signal}).then(data=>setDays(data.days)).catch(e=>{if(e.name!=='AbortError')setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    api(`${admin?'/admin/availability':'/availability'}/dates?month=${month}&professionalId=${professionalId}&serviceIds=${serviceId}${admin&&serviceDurations?`&serviceDurations=${encodeURIComponent(serviceDurations)}`: ""}`,{signal:controller.signal}).then(data=>setDays(data.days)).catch(e=>{if(e.name!=='AbortError')setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();
-  },[month,professionalId,serviceId,refresh]);
+  },[month,professionalId,serviceId,refresh,admin,serviceDurations]);
   const first=new Date(`${month}-01T12:00:00Z`),offset=(first.getUTCDay()+6)%7;
   const selectMonth=value=>{if(!/^\d{4}-\d{2}$/.test(value)||value<today().slice(0,7)||value.slice(5)<'01'||value.slice(5)>'12')return;if(value!==month){setMonth(value);onMonthChange(value);}};
   const changeMonth=amount=>{const next=new Date(first);next.setUTCMonth(next.getUTCMonth()+amount);selectMonth(next.toISOString().slice(0,7));};

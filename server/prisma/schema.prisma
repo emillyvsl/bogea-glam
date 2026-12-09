@@ -25,6 +25,7 @@ model Service {
   duration Int
   price Decimal @db.Decimal(10, 2)
   active Boolean @default(true)
+  managerOnly Boolean @default(false) @map("manager_only")
   image String @default("")
   hours Json?
   @@map("services")
@@ -56,6 +57,7 @@ model Booking {
   professionalId Int? @map("professional_id")
   professional Professional? @relation(fields: [professionalId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   serviceIds Int[] @map("service_ids")
+  serviceDurations Json @default("{}") @map("service_durations")
   bookingDate DateTime @db.Date @map("booking_date")
   startMinute Int @map("start_minute")
   endMinute Int @map("end_minute")

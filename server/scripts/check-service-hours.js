@@ -70,10 +70,23 @@ try{
   assert.deepEqual((await request('/admin/clients/search?q=c')).clients,[]);
   assert.equal(Number(saved.totalPrice),120);assert.equal(Number(saved.surcharge),20);assert.equal(Number(saved.deposit),36);
   assert.ok(!(await availability(booking.date)).slots.some(s=>s.start===1080));
+
+  const reschedulePath='/bookings/'+saved.id+'/reschedule';
+  assert.equal((await fetch(base+reschedulePath+'?date='+booking.date)).status,401);
+  const ownSlots=await request(reschedulePath+'?date='+booking.date);
+  assert.ok(ownSlots.slots.some(slot=>slot.start===1080));
+  await request(reschedulePath,{date:'2031-11-13',startMinute:600,expectedTotalPrice:100},409,'PATCH');
+  await request(reschedulePath,{date:booking.date,startMinute:600,expectedTotalPrice:999},409,'PATCH');
+  await request(reschedulePath,{date:booking.date,startMinute:600,expectedTotalPrice:100},200,'PATCH');
+  const rescheduled=await prisma.booking.findUnique({where:{id:saved.id}});
+  assert.equal(rescheduled.startMinute,600);assert.equal(Number(rescheduled.totalPrice),100);
+  assert.equal(rescheduled.protocol,saved.protocol);assert.equal(rescheduled.internalNotes,saved.internalNotes);
+  await request(reschedulePath,{date:booking.date,startMinute:1080,expectedTotalPrice:120},200,'PATCH');
   const statusPath=`/bookings/${saved.id}/status`;
   for(const cancellationReason of [undefined,'   ','a'.repeat(1001)])await request(statusPath,{status:'Cancelado',cancellationReason},400,'PATCH');
   assert.equal((await prisma.booking.findUnique({where:{id:saved.id}})).status,'Confirmado');
   await request(statusPath,{status:'Cancelado',cancellationReason:'  Cliente solicitou reagendamento.  '},200,'PATCH');
+  await request(reschedulePath,{date:booking.date,startMinute:600,expectedTotalPrice:100},409,'PATCH');
   assert.equal((await prisma.booking.findUnique({where:{id:saved.id}})).cancellationReason,'Cliente solicitou reagendamento.');
   assert.equal((await request('/bookings')).find(b=>b.id===saved.id).cancellation_reason,'Cliente solicitou reagendamento.');
   assert.ok((await availability(booking.date)).slots.some(s=>s.start===1080));
@@ -135,6 +148,20 @@ try{
   assert.equal(cancellationSends,1);
   assert.equal((await prisma.notification.findFirst({where:{bookingId:consenting.bookingId,kind:'cancellation-client'}})).sid,'isolated-cancellation');
   process.env.WHATSAPP_PROVIDER='twilio';
+  const internal=await prisma.service.findFirst({where:{managerOnly:true,price:0}});
+  assert.ok(internal);
+  assert.ok(!(await request('/catalog')).services.some(s=>s.id===internal.id));
+  const internalQuery='date=2031-11-13&professionalId='+professional.id+'&serviceIds='+internal.id;
+  await request('/availability?'+internalQuery,undefined,400);
+  assert.equal((await fetch(base+'/admin/availability?'+internalQuery)).status,401);
+  const internalSlots=await request('/admin/availability?'+internalQuery+'&allowOverlap=true');
+  assert.ok(internalSlots.slots.some(s=>s.start===600&&s.overlapping));
+  const internalBooking={...booking,serviceIds:[internal.id],date:'2031-11-13',startMinute:600,expectedTotalPrice:0};
+  await request('/bookings/manual',internalBooking,409);
+  const overlapping=await request('/bookings/manual',{...internalBooking,allowOverlap:true},201);
+  const free=await prisma.booking.findUnique({where:{id:overlapping.bookingId}});
+  assert.equal(Number(free.totalPrice),0);assert.equal(Number(free.deposit),0);
+  await request('/bookings',{...internalBooking,allowOverlap:true,termsAccepted:true,termsVersion:'2026-11-08',clientEmail:'client@example.test'},400);
   console.log('OK: migrações, CRUD, horários normais/extras, taxa opcional, preço protegido, reserva, conflitos, calendário e limites da profissional. Banco isolado; nenhum envio externo.');
 }finally{
   if(server)await new Promise(resolve=>server.close(resolve));

@@ -1,6 +1,8 @@
 node_modules/
 dist/
+client/dist-demo/
 .env
 *.log
 server/uploads/
 *PRODUCAO.md
+.env.production

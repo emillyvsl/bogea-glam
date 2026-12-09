@@ -29,23 +29,31 @@ export function validateHours(hours) {
   }
   return hours;
 }
-export async function bookingContext(db, date, professionalId, serviceIds, rangeEnd = null) {
+export async function bookingContext(db, date, professionalId, serviceIds, rangeEnd = null, manual = false, serviceDurations = {}) {
   if (!Number.isInteger(professionalId) || !Array.isArray(serviceIds) || !serviceIds.length || serviceIds.length > 30 || serviceIds.some(id => !Number.isInteger(id) || id < 1) || new Set(serviceIds).size !== serviceIds.length) fail('Selecione serviços e profissional válidos.');
   const bookingDate = asDate(date);
   const lastDate = rangeEnd ? asDate(rangeEnd) : bookingDate;
   const [salon, professional, services, bookings, blocks] = await Promise.all([
-    getSalon(db), db.professional.findUnique({ where: { id: professionalId } }), db.service.findMany({ where: { id: { in: serviceIds }, active: true } }),
+    getSalon(db), db.professional.findUnique({ where: { id: professionalId } }), db.service.findMany({ where: { id: { in: serviceIds }, active: true,...(manual?{}:{managerOnly:false}) } }),
     db.booking.findMany({ where: { bookingDate: { gte: bookingDate, lte: lastDate }, professionalId, ...activeWhere(new Date()) } }),
     db.block.findMany({ where: { date: { lte: lastDate }, endDate: { gte: bookingDate }, OR: [{ professionalId: null }, { professionalId }] } })
   ]);
   if (!professional?.active || services.length !== serviceIds.length || services.some(s => !Number.isInteger(s.duration) || s.duration < 15 || s.duration > 600) || (!professional.allServices && serviceIds.some(id => !professional.serviceIds.includes(id)))) fail('O profissional não realiza todos os serviços selecionados.');
   try{validateComplements(services,serviceIds);}catch(error){fail(error.message);}
-  const duration = services.reduce((sum,s) => sum + s.duration,0);
-  return { salon, professional, services:serviceIds.map(id=>services.find(service=>service.id===id)), bookings, blocks, duration, bookingDate };
+  if (manual && (!serviceDurations || typeof serviceDurations !== 'object' || Array.isArray(serviceDurations) ||
+    Object.entries(serviceDurations).some(([id, duration]) => !serviceIds.some(serviceId => String(serviceId) === id) ||
+      !Number.isInteger(duration) || duration < 15 || duration > 1440))) {
+    fail('Informe uma duração de 15 a 1440 minutos para cada serviço ajustado.');
+  }
+  const catalogServices = serviceIds.map(id => services.find(service => service.id === id));
+  const selected = catalogServices.map(service => manual && Object.hasOwn(serviceDurations, service.id)
+    ? {...service, duration:serviceDurations[service.id]} : service);
+  const duration = selected.reduce((sum, service) => sum + service.duration, 0);
+  return { salon, professional, services:selected, catalogServices, bookings, blocks, duration, bookingDate };
 }
-export function availablePlan(ctx, date, start, excludeId = null, now = new Date()) {
+export function availablePlan(ctx, date, start, excludeId = null, now = new Date(), allowOverlap = false) {
   const plan = servicePlan(ctx,date,start,now);
-  if (!plan || ctx.bookings.some(b => dateString(b.bookingDate) === date && b.id !== excludeId && start < b.endMinute && plan.end > b.startMinute) || ctx.blocks.some(b => dateString(b.date) <= date && dateString(b.endDate) >= date && start < b.end && plan.end > b.start)) return null;
+  if (!plan || (!allowOverlap && ctx.bookings.some(b => dateString(b.bookingDate) === date && b.id !== excludeId && start < b.endMinute && plan.end > b.startMinute)) || ctx.blocks.some(b => dateString(b.date) <= date && dateString(b.endDate) >= date && start < b.end && plan.end > b.start)) return null;
   return plan;
 }
 export async function createBooking(body, user, manual = false) {
@@ -61,12 +69,13 @@ export async function createBooking(body, user, manual = false) {
   if (clientName.length < 2 || !/^\d{10,13}$/.test(whatsapp)) fail('Informe nome e WhatsApp com DDD.');
   if (!manual && user.role === 'EMPLOYEE') fail('Funcionários não criam reservas.',403);
   return locked(async tx => {
-    const ctx = await bookingContext(tx,date,professionalId,serviceIds);
-    const plan = availablePlan(ctx,date,startMinute);
+    const ctx = await bookingContext(tx,date,professionalId,serviceIds,null,manual,body.serviceDurations);
+    const plan = availablePlan(ctx,date,startMinute,null,new Date(),manual);
     if (!plan) fail('Este horário não está disponível. Atualize a consulta.',409);
     if(body.expectedTotalPrice!==undefined&&(!Number.isFinite(body.expectedTotalPrice)||Math.round(body.expectedTotalPrice*100)!==Math.round(plan.totalPrice*100)))fail('O valor deste horário mudou. Atualize os horários antes de confirmar.',409);
     const booking=await tx.booking.create({ data: {
       clientName, whatsapp, internalNotes, birthDate, birthdayConsent:body.birthdayConsent===true, clientEmail:clientEmail||null, termsAcceptedAt:manual?null:new Date(),termsVersion:manual?null:'2026-11-08', customerId: manual ? null : user.id, professionalId, serviceIds,
+      ...(manual && body.serviceDurations !== undefined ? {serviceDurations:body.serviceDurations} : {}),
       serviceNames: ctx.services.map(s => s.name), bookingDate: ctx.bookingDate,
       startMinute, endMinute: plan.end, segments: plan.segments, totalMinutes: ctx.duration,
       totalPrice: plan.totalPrice, surcharge:plan.surcharge, deposit: plan.deposit,

@@ -1,12 +1,13 @@
 import {formatWhatsApp} from './phone';
 import BookingCalendar from './booking-calendar';
+import BookingServiceDuration from './booking-service-duration';
 import React,{useEffect,useState} from 'react';
 import {Search,X,Plus,ChevronDown} from 'lucide-react';
 import {api,money,dateLabel,time} from './api';
 
 const normalized=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 export default function ManualBooking({workspace,save,onCancel}){
-  const [form,setForm]=useState({clientName:'',internalNotes:'',birthDate:'',birthdayConsent:false,whatsapp:'',clientEmail:'',serviceIds:[],professionalId:'',date:'',startMinute:null,whatsappConsent:false,depositReceived:false});
+  const [form,setForm]=useState({clientName:'',internalNotes:'',birthDate:'',birthdayConsent:false,whatsapp:'',clientEmail:'',serviceIds:[],serviceDurations:{},professionalId:'',date:'',startMinute:null,whatsappConsent:false,depositReceived:false});
   const [slots,setSlots]=useState([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[query,setQuery]=useState(''),[refresh,setRefresh]=useState(0);
   const [clientOptions,setClientOptions]=useState([]),[clientSearchOpen,setClientSearchOpen]=useState(false),[clientSearchBusy,setClientSearchBusy]=useState(false),[clientSearchError,setClientSearchError]=useState('');
   useEffect(()=>{
@@ -24,30 +25,37 @@ export default function ManualBooking({workspace,save,onCancel}){
   const eligible=workspace.professionals.filter(p=>p.active&&(p.allServices||form.serviceIds.every(id=>p.serviceIds.includes(id))));
   const chosenSlot=slots.find(value=>value.start===form.startMinute);
   const serviceKey=form.serviceIds.join(',');
+  const serviceDurations=JSON.stringify(form.serviceDurations);
   const filtered=services.filter(s=>normalized(`${s.name} ${s.category}`).includes(normalized(query)));
   function toggleService(id){
     setForm(current=>{
       const serviceIds=current.serviceIds.includes(id)?current.serviceIds.filter(value=>value!==id):[...current.serviceIds,id];
       const professional=workspace.professionals.find(p=>String(p.id)===current.professionalId);
       const compatible=professional?.active&&(professional.allServices||serviceIds.every(value=>professional.serviceIds.includes(value)));
-      return {...current,serviceIds,professionalId:compatible?current.professionalId:'',date:'',startMinute:null};
+      const serviceDurations={...current.serviceDurations};
+      delete serviceDurations[id];
+      return {...current,serviceIds,serviceDurations,professionalId:compatible?current.professionalId:'',date:'',startMinute:null};
     });
   }
   useEffect(()=>{
-    setSlots([]);setError('');setBusy(false);setForm(current=>({...current,startMinute:null}));
+    setSlots([]);setError('');setBusy(false);
     if(!serviceKey||!form.professionalId||!/^\d{4}-\d{2}-\d{2}$/.test(form.date))return;
     const controller=new AbortController();setBusy(true);
-    api(`/availability?${new URLSearchParams({date:form.date,professionalId:form.professionalId,serviceIds:serviceKey})}`,{signal:controller.signal})
-      .then(data=>{if(!controller.signal.aborted)setSlots(data.slots);})
+    api(`/admin/availability?${new URLSearchParams({date:form.date,professionalId:form.professionalId,serviceIds:serviceKey,serviceDurations})}`,{signal:controller.signal})
+      .then(data=>{
+        if(controller.signal.aborted)return;
+        setSlots(data.slots);
+        setForm(current=>data.slots.some(slot=>slot.start===current.startMinute)?current:{...current,startMinute:null});
+      })
       .catch(err=>{if(!controller.signal.aborted)setError(err.message);})
       .finally(()=>{if(!controller.signal.aborted)setBusy(false);});
     return()=>controller.abort();
-  },[form.date,form.professionalId,serviceKey,refresh]);
+  },[form.date,form.professionalId,serviceKey,serviceDurations,refresh]);
   async function submit(event){
     event.preventDefault();
     if(!slots.some(s=>s.start===form.startMinute)){setError('Escolha um horário disponível antes de confirmar.');return;}
     if(await save('/bookings/manual',{...form,expectedTotalPrice:chosenSlot?.totalPrice,professionalId:Number(form.professionalId)})){
-      setForm(current=>({...current,clientName:'',internalNotes:'',birthDate:'',birthdayConsent:false,whatsapp:'',clientEmail:'',startMinute:null,whatsappConsent:false,depositReceived:false}));setRefresh(value=>value+1);
+      setForm(current=>({...current,clientName:'',internalNotes:'',birthDate:'',birthdayConsent:false,whatsapp:'',clientEmail:'',serviceDurations:{},startMinute:null,whatsappConsent:false,depositReceived:false}));setRefresh(value=>value+1);
     }
   }
   return <form className="editor manual-booking" onSubmit={submit}><h3 className="manual-section-title">Dados da cliente</h3>
@@ -68,12 +76,26 @@ export default function ManualBooking({workspace,save,onCancel}){
       {!!selected.length&&<small>{selected.length} serviço(s) · Total {money(selected.reduce((sum,service)=>sum+Number(service.price),0))}</small>}
     </fieldset>
     <h3 className="manual-section-title">Profissional e data</h3><div className="form-grid"><label>Profissional<select required disabled={!form.serviceIds.length} value={form.professionalId} onChange={e=>setForm({...form,professionalId:e.target.value,date:'',startMinute:null})}><option value="">Selecione</option>{eligible.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div>
-    {!!serviceKey&&!!form.professionalId&&<div className="manual-calendar"><BookingCalendar key={form.professionalId+':'+serviceKey+':'+refresh} professionalId={form.professionalId} serviceId={serviceKey} selected={form.date} onChoose={date=>setForm(current=>({...current,date,startMinute:null}))} onMonthChange={()=>setForm(current=>({...current,date:'',startMinute:null}))}/></div>}
+    {!!serviceKey&&!!form.professionalId&&<div className="manual-calendar"><BookingCalendar admin serviceDurations={serviceDurations} key={form.professionalId+':'+serviceKey+':'+refresh} professionalId={form.professionalId} serviceId={serviceKey} selected={form.date} onChoose={date=>setForm(current=>({...current,date,startMinute:null}))} onMonthChange={()=>setForm(current=>({...current,date:'',startMinute:null}))}/></div>}
     {!!form.date&&<p className="manual-selected-date">Data selecionada: <strong>{dateLabel(form.date)}</strong></p>}
     {!!form.serviceIds.length&&!eligible.length&&<p role="status">Nenhuma profissional ativa realiza todos os serviços selecionados. Revise a seleção ou o cadastro da equipe.</p>}
     <fieldset className="manual-time-picker"><legend>Horários disponíveis</legend>{busy?<p role="status">Buscando horários…</p>:error?<p role="alert">{error}</p>:!form.serviceIds.length||!form.professionalId?<p>Selecione os serviços e a profissional para consultar os horários.</p>:!form.date?<p>Escolha a data do atendimento.</p>:slots.length?<div className="slots">{slots.map(s=><button type="button" aria-pressed={form.startMinute===s.start} className={form.startMinute===s.start?'slot selected':'slot'} key={s.start} onClick={()=>setForm({...form,startMinute:s.start})}>{s.label}<small>até {s.endLabel}</small>{s.surcharge>0&&<small>+ {money(s.surcharge)} de horário extra</small>}</button>)}</div>:<p role="status">Não há horários disponíveis nesta data para os serviços selecionados. Escolha outra data.</p>}{!!serviceKey&&!!form.professionalId&&!!form.date&&!busy&&<button type="button" className="outline-button" onClick={()=>setRefresh(value=>value+1)}>Atualizar horários</button>}</fieldset>
+    {!!selected.length&&<div className="form-grid">
+      {selected.map(service=><BookingServiceDuration key={service.id} service={service}
+        duration={form.serviceDurations[service.id] ?? service.duration}
+        onChange={duration=>{
+          if(duration===(form.serviceDurations[service.id]??service.duration))return;
+          setSlots([]);
+          setForm(current=>{
+            const serviceDurations={...current.serviceDurations};
+            if(duration===service.duration)delete serviceDurations[service.id];
+            else serviceDurations[service.id]=duration;
+            return {...current,serviceDurations};
+          });
+        }}/>)}
+      </div>}
     {chosenSlot&&<p className="service-surcharge">Total: {money(chosenSlot.totalPrice)}{chosenSlot.surcharge>0?` (inclui ${money(chosenSlot.surcharge)} de taxa)`:""}.</p>}{chosenSlot?.serviceSegments?.length>1&&<div className="service-order-summary"><strong>Ordem dos serviços</strong>{chosenSlot.serviceSegments.map((part,index)=><p key={index}>{part.name}: {time(part.start)}–{time(part.end)}{part.surcharge>0?` · + ${money(part.surcharge)} de horário extra`:""}</p>)}</div>}<div className="manual-options"><label className="check-label"><input type="checkbox" checked={form.whatsappConsent} onChange={e=>setForm({...form,whatsappConsent:e.target.checked})}/>Cliente autorizou mensagens no WhatsApp</label>
     <label className="check-label"><input type="checkbox" checked={form.depositReceived} onChange={e=>setForm({...form,depositReceived:e.target.checked})}/>Sinal recebido por outro meio</label>
-    </div><div className="manual-submit"><small>O atendimento será confirmado diretamente na agenda.</small><button className="primary-button" disabled={form.startMinute===null||busy||!!error||!form.serviceIds.length||!form.professionalId}>Confirmar atendimento</button><button type="button" className="outline-button" onClick={onCancel}>Cancelar</button></div>
+    </div><div className="manual-submit"><small>O atendimento será confirmado diretamente na agenda.</small><button className="primary-button" disabled={!chosenSlot||busy||!!error||!form.serviceIds.length||!form.professionalId}>Confirmar atendimento</button><button type="button" className="outline-button" onClick={onCancel}>Cancelar</button></div>
   </form>;
 }

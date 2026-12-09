@@ -56,35 +56,46 @@ app.post('/api/bookings/lookup',async(req,res)=>{
   res.json({protocol:b.protocol,status:b.status,date:dateString(b.bookingDate),start:minutesToTime(b.startMinute),end:minutesToTime(b.endMinute),services:b.serviceNames,professional:b.professional?.name||'Profissional do salão'});
 });
 app.get('/api/catalog', async (_req,res) => {
-  const [salon,services,professionals] = await Promise.all([getSalon(),prisma.service.findMany({ where: { active: true }, orderBy: { id: 'asc' } }),prisma.professional.findMany({ where: { active: true }, select: { id: true, name: true, serviceIds: true, allServices: true } })]);
+  const [salon,services,professionals] = await Promise.all([getSalon(),prisma.service.findMany({ where: { active: true, managerOnly:false }, orderBy: { id: 'asc' } }),prisma.professional.findMany({ where: { active: true }, select: { id: true, name: true, serviceIds: true, allServices: true } })]);
   res.json({ salon: { ...salon, timezone: 'America/Rio_Branco', depositPercent: 30 }, services: services.map(s => ({ ...s, price: Number(s.price) })), professionals });
 });
-app.get('/api/availability', async (req,res) => {
+function requestedServiceDurations(req) {
+  if (req.query.serviceDurations === undefined) return undefined;
+  try {
+    if (typeof req.query.serviceDurations === 'string') return JSON.parse(req.query.serviceDurations);
+  } catch {}
+  fail('Durações dos serviços inválidas.');
+}
+const availabilityHandler=async (req,res) => {
   const { date,professionalId,serviceIds } = req.query;
   if (!validDate(date) || !/^\d+$/.test(professionalId || '') || typeof serviceIds !== 'string' || !/^\d+(,\d+)*$/.test(serviceIds)) fail('Informe data, profissional e serviços.');
-  const ctx = await bookingContext(prisma,date,Number(professionalId),serviceIds.split(',').map(Number));
+  const ctx = await bookingContext(prisma,date,Number(professionalId),serviceIds.split(',').map(Number),null,req.adminAvailability===true,req.adminAvailability===true ? requestedServiceDurations(req) : undefined);
   const slots = [];
   for (const start of candidateStarts(ctx,date)) {
-    const plan = availablePlan(ctx,date,start);
-    if (plan) slots.push({ ...plan,label: minutesToTime(start),endLabel: minutesToTime(plan.end),crossesLunch: plan.segments.length > 1 });
+    const plan = availablePlan(ctx,date,start,null,new Date(),req.adminAvailability===true);
+    if (plan) slots.push({ ...plan,overlapping:ctx.bookings.some(b=>start<b.endMinute&&plan.end>b.startMinute),label: minutesToTime(start),endLabel: minutesToTime(plan.end),crossesLunch: plan.segments.length > 1 });
   }
   res.json({ date,slots,totalMinutes: ctx.duration,closed:slots.length===0 });
-});
-app.get('/api/availability/dates', async(req,res)=>{
+};
+app.get('/api/availability',availabilityHandler);
+app.get('/api/admin/availability',requireAdmin,async(req,res)=>{req.adminAvailability=true;return availabilityHandler(req,res);});
+const availabilityDatesHandler=async(req,res)=>{
   const {month,professionalId,serviceIds}=req.query;
   if(typeof month!=='string'||!/^\d{4}-\d{2}$/.test(month)||!validDate(`${month}-01`)||!/^\d+$/.test(professionalId||'')||typeof serviceIds!=='string'||!/^\d+(,\d+)*$/.test(serviceIds))fail('Informe mês, profissional e serviços válidos.');
   const first=asDate(`${month}-01`),last=new Date(first);
   last.setUTCMonth(last.getUTCMonth()+1);last.setUTCDate(0);
-  const ctx=await bookingContext(prisma,dateString(first),Number(professionalId),serviceIds.split(',').map(Number),dateString(last));
+  const ctx=await bookingContext(prisma,dateString(first),Number(professionalId),serviceIds.split(',').map(Number),dateString(last),req.adminAvailability===true,req.adminAvailability===true ? requestedServiceDurations(req) : undefined);
   const days=[],now=new Date();
   for(let day=1;day<=last.getUTCDate();day++){
     const date=`${month}-${String(day).padStart(2,'0')}`;
     let available=false;
-    for(const start of candidateStarts(ctx,date))if(availablePlan(ctx,date,start,null,now)){available=true;break;}
+    for(const start of candidateStarts(ctx,date))if(availablePlan(ctx,date,start,null,now,req.adminAvailability===true)){available=true;break;}
     days.push({date,available});
   }
   res.json({month,days});
-});
+};
+app.get('/api/availability/dates',availabilityDatesHandler);
+app.get('/api/admin/availability/dates',requireAdmin,async(req,res)=>{req.adminAvailability=true;return availabilityDatesHandler(req,res);});
 app.post('/api/bookings', requireBookingUser, async (req,res) => {
   const b = await createBooking(req.body,req.user);
   res.status(201).json({ bookingId: b.id, expiresAt: b.expiresAt, status: b.status, totalPrice: Number(b.totalPrice), deposit: Number(b.deposit) });
@@ -127,6 +138,49 @@ app.post('/api/bookings/:id/cancel',requireBookingUser,async(req,res)=>{
    await queueCancellation(tx,cancelled);
  });res.json({ok:true,status:'Cancelado'});scheduleNotificationDispatch();
 });
+app.get('/api/bookings/:id/reschedule',requireAdmin,async(req,res)=>{
+  const id=Number(req.params.id),date=req.query.date;
+  if(!Number.isSafeInteger(id)||id<1||!validDate(date))fail('Informe agendamento e data válidos.');
+  const booking=await prisma.booking.findUnique({where:{id}});
+  if(!booking)fail('Agendamento não encontrado.',404);
+  if(booking.status!=='Confirmado')fail('Somente atendimentos confirmados podem ser remarcados.',409);
+  const requested=requestedServiceDurations(req);
+  const serviceDurations=requested===undefined ? booking.serviceDurations : requested;
+  const ctx=await bookingContext(prisma,date,booking.professionalId,booking.serviceIds,null,true,serviceDurations);
+  const slots=[],sameDate=date===dateString(booking.bookingDate);
+  const starts=candidateStarts(ctx,date);
+  if(sameDate&&!starts.includes(booking.startMinute))starts.push(booking.startMinute);
+  for(const start of starts.sort((a,b)=>a-b)){
+    const plan=availablePlan(ctx,date,start,booking.id,new Date(),sameDate&&start===booking.startMinute);
+    if(plan)slots.push({start,label:minutesToTime(start),endLabel:minutesToTime(plan.end),totalPrice:Math.round((Number(booking.totalPrice)-Number(booking.surcharge)+plan.surcharge)*100)/100,surcharge:plan.surcharge});
+  }
+  res.json({slots,services:ctx.catalogServices.map(({id,name,duration})=>({id,name,duration})),serviceDurations});
+});
+app.patch('/api/bookings/:id/reschedule',requireAdmin,async(req,res)=>{
+  const id=Number(req.params.id),{date,startMinute,expectedTotalPrice}=req.body;
+  if(!Number.isSafeInteger(id)||id<1||!validDate(date)||!Number.isInteger(startMinute))fail('Informe uma data e horário válidos.');
+  await locked(async tx=>{
+    const booking=await tx.booking.findUnique({where:{id}});
+    if(!booking)fail('Agendamento não encontrado.',404);
+    if(booking.status!=='Confirmado')fail('Somente atendimentos confirmados podem ser remarcados.',409);
+    const serviceDurations=req.body.serviceDurations===undefined ? booking.serviceDurations : req.body.serviceDurations;
+    const ctx=await bookingContext(tx,date,booking.professionalId,booking.serviceIds,null,true,serviceDurations);
+    const sameStart=date===dateString(booking.bookingDate)&&startMinute===booking.startMinute;
+    const plan=availablePlan(ctx,date,startMinute,booking.id,new Date(),sameStart);
+    if(!plan)fail('Este horário não está mais disponível. Escolha outro.',409);
+    const totalPrice=Math.round((Number(booking.totalPrice)-Number(booking.surcharge)+plan.surcharge)*100)/100;
+    if(!Number.isFinite(expectedTotalPrice)||Math.round(expectedTotalPrice*100)!==Math.round(totalPrice*100))fail('O valor do horário mudou. Atualize a consulta.',409);
+    const durationChanged=booking.serviceIds.some(id=>booking.serviceDurations[id]!==serviceDurations[id]);
+    if(sameStart&&!durationChanged)return;
+    const updated=await tx.booking.update({where:{id},data:{bookingDate:ctx.bookingDate,startMinute,serviceDurations,endMinute:plan.end,segments:plan.segments,totalMinutes:ctx.duration,totalPrice,surcharge:plan.surcharge,...(!booking.paid?{deposit:Math.round(totalPrice*30)/100}:{})}});
+    if(!sameStart){
+      await tx.notification.deleteMany({where:{bookingId:id,kind:{in:['reminder-24h-client','reminder-2h-client','reminder-client']},status:{not:'Enviando'}}});
+      await queueConfirmation(tx,updated,true);
+    }
+    await queueGoogleCalendar(tx,updated);
+  });
+  res.json({ok:true});
+});
 app.patch('/api/bookings/:id/notes',requireAdmin,async(req,res)=>{
   const id=Number(req.params.id);
   if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:'Agendamento inválido.'});
@@ -147,7 +201,7 @@ app.patch('/api/bookings/:id/status', requireStaff, async (req,res) => {
     if(req.body.status==='Cancelado'&&(!reason||reason.length>1000))fail('Informe o motivo do cancelamento com até 1.000 caracteres.');
     if (b.status === 'Aguardando pagamento' && req.body.status === 'Confirmado') {
       if (!b.expiresAt || b.expiresAt <= new Date()) fail('A reserva expirou.',409);
-      const ctx = await bookingContext(tx,dateString(b.bookingDate),b.professionalId,b.serviceIds);
+      const ctx = await bookingContext(tx,dateString(b.bookingDate),b.professionalId,b.serviceIds,null,true);
       const plan = availablePlan(ctx,dateString(b.bookingDate),b.startMinute,b.id);
       if (!plan || plan.end !== b.endMinute) fail('A disponibilidade mudou. Não foi possível confirmar.',409);
     }
@@ -200,7 +254,7 @@ app.delete('/api/admin/categories/:id',requireAdmin,async(req,res)=>{
 app.post('/api/admin/services', requireAdmin, async (req,res) => {
   try{validateServiceHours(req.body.hours);}catch(error){fail(error.message);}
   const { duration,price } = req.body;
-  const data = { name: cleanText(req.body.name,120), category: cleanText(req.body.category,80), description: cleanText(req.body.description,1500), image: cleanText(req.body.image,1000), duration, price, active: req.body.active === true };
+  const data = { name: cleanText(req.body.name,120), category: cleanText(req.body.category,80), description: cleanText(req.body.description,1500), image: cleanText(req.body.image,1000), duration, price, active: req.body.active === true,managerOnly:req.body.managerOnly===true };
   if (!data.name || !Number.isInteger(duration) || duration < 15 || duration > 600 || !Number.isFinite(price) || price < 0 || price > 99999999 || (data.image && !/^https:\/\//.test(data.image) && !/^\/images\/[\w/-]+\.(jpg|jpeg|png|webp)$/i.test(data.image) && !/^\/api\/images\/[\da-f-]+\.(jpg|png|webp)$/.test(data.image))) fail('Confira nome, duração (15–600 min), preço e imagem.');
   const id = req.body.id;
   if (id != null && (!Number.isInteger(id) || id < 1)) fail('Serviço inválido.');
