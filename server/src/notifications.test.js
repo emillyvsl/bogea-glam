@@ -142,3 +142,14 @@ test('automatic completion follows the Rio Branco end minute and only eligible s
   assert.equal(await completeAppointments(now,work=>work(db)),0);
   assert.deepEqual(messages.map(m=>m.kind),['followup-hair','followup-selagem']);
 });
+
+test('connection lost before sending keeps the message queued; ambiguous sends are never replayed',async()=>{
+  const {db,rows,value}=fixture();
+  await queueCancellation(db,value);
+  await run(db,async()=>{throw Object.assign(new Error('offline'),{offline:true,uncertain:false});});
+  assert.equal(rows[0].status,'Na fila');
+  assert.equal(rows[0].claimedAt,null);
+  await run(db,async()=>{throw Object.assign(new Error('unknown'),{offline:true,uncertain:true});});
+  assert.equal(rows[0].status,'Inconclusiva');
+  await run(db,async()=>assert.fail('Repeated an ambiguous send'));
+});

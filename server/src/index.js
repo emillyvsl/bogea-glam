@@ -7,17 +7,30 @@ import {reconcilePaymentEvents} from './payment-events.js';
 import 'dotenv/config';
 import { app } from './app.js';
 import { prisma } from './db.js';
-import { processNotifications,notificationsConfigured } from './notifications.js';
+import { drainNotifications,processNotifications,notificationsConfigured } from './notifications.js';
 import { reconcileInterruptedCheckouts } from './payments.js';
 import {baileys} from './baileys-whatsapp.js';
 const port = process.env.PORT || 4000;
-let completing=false;
+let completing=false,draining=false;
 prisma.$connect().then(async () => {
   await reconcileInterruptedCheckouts();
   await finishAppointments();
-  baileys.resume().catch(()=>console.error('Não foi possível restaurar a conexão Baileys. Confira o painel WhatsApp.'));
+  if(process.env.BAILEYS_AUTO_RESUME!=='false')baileys.resume().catch(()=>console.error('Não foi possível restaurar a conexão Baileys. Confira o painel WhatsApp.'));
   reconcilePaymentEvents().catch(()=>console.error('Falha na conciliação inicial.'));
-  app.listen(port, () => console.log(`Bogéa Glam API em http://localhost:${port}`));
+  const http=app.listen(port, () => console.log(`Bogéa Glam API em http://localhost:${port}`));
+  async function drain(){
+    if(draining)return;
+    draining=true;
+    const stopped=new Promise(resolve=>http.close(resolve));
+    http.closeIdleConnections?.();
+    try{
+      await Promise.all([stopped,drainNotifications(),birthdaysRunning,baileys.shutdown()]);
+      await prisma.$disconnect();
+      process.exit(0);
+    }catch{console.error('Falha ao encerrar a API.');process.exit(1);}
+  }
+  process.once('SIGTERM',drain);
+  process.once('SIGINT',drain);
 }).catch(error => { console.error('Banco indisponível:',error.message); process.exit(1); });
 if (notificationsConfigured() || process.env.REMINDERS_ENABLED === 'true') {
   let running = false;
@@ -37,8 +50,8 @@ async function syncGoogle(){if(googleRunning||!googleConfigured())return;googleR
 const googleTimer=setInterval(syncGoogle,30000);googleTimer.unref();
 const emailTimer=setInterval(scheduleBookingEmails,30000);emailTimer.unref();
 
-let birthdaysRunning=false;
-async function runBirthdays(){if(birthdaysRunning)return;birthdaysRunning=true;try{await processBirthdays();}catch{console.error('Falha ao verificar aniversariantes. Nova tentativa em um minuto.');}finally{birthdaysRunning=false;}}
+let birthdaysRunning=null;
+async function runBirthdays(){if(draining||birthdaysRunning)return;birthdaysRunning=processBirthdays();try{await birthdaysRunning;}catch{console.error('Falha ao verificar aniversariantes. Nova tentativa em um minuto.');}finally{birthdaysRunning=null;}}
 const birthdayTimer=setInterval(runBirthdays,60000);birthdayTimer.unref();
 
 async function finishAppointments(){

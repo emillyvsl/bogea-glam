@@ -254,3 +254,16 @@ model BirthdayGreeting {
   @@index([year])
   @@map("birthday_greetings")
 }
+
+model BaileysConnectionEvent {
+  id BigInt @id @default(autoincrement())
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  status String
+  reason String
+  code Int?
+  attempt Int
+  retryAt DateTime? @map("retry_at") @db.Timestamptz(6)
+  badMac Int @default(0) @map("bad_mac")
+  decryptFailures Int @default(0) @map("decrypt_failures")
+  @@map("baileys_connection_events")
+}

@@ -46,17 +46,32 @@ export function scheduleNotificationDispatch(){
     finally{dispatching=false;}
   });
 }
-export async function processNotifications({includeReminders=true,db=prisma,sendBaileys=(...args)=>baileys.send(...args),isBaileysConnected=()=>baileys.status().status==='connected'}={}) {
+const pendingDispatches=new Set();
+let stopping=false;
+export function drainNotifications(){
+  stopping=true;
+  return Promise.allSettled([...pendingDispatches]);
+}
+export function processNotifications(options){
+  if(stopping)return Promise.resolve({processed:0});
+  const task=dispatchNotifications(options);
+  pendingDispatches.add(task);
+  const done=()=>pendingDispatches.delete(task);
+  task.then(done,done);
+  return task;
+}
+async function dispatchNotifications({includeReminders=true,db=prisma,sendBaileys=(...args)=>baileys.send(...args),isBaileysConnected=()=>baileys.status().status==='connected'}={}) {
   if (!notificationsConfigured()) return { processed: 0, configured: false };
   if(whatsappProvider()==='baileys'&&!isBaileysConnected())return {processed:0,configured:true,connected:false};
   if(includeReminders){const future=await db.booking.findMany({where:{status:'Confirmado',whatsappConsent:true,bookingDate:{gte:new Date(localNow().date+'T00:00:00Z')}},orderBy:{bookingDate:'asc'},take:500});for(const booking of future)await queueConfirmation(db,booking,true);}
   await db.notification.updateMany({ where: { status: 'Enviando', claimedAt: { lt: new Date(Date.now() - 60000) } }, data: { status: 'Inconclusiva', error: 'Envio interrompido; conferir no provedor antes de repetir.' } });
   let processed = 0;
-  for (let index = 0; index < 3; index++) {
+  for (let index = 0; index < 3&&!stopping; index++) {
     const entry = await db.notification.findFirst({ where: { status: 'Na fila', scheduledAt: { lte: new Date() },...(includeReminders?{}:{kind:{notIn:['reminder-client','reminder-24h-client','reminder-2h-client']}}) }, orderBy: { scheduledAt: 'asc' }, include: { booking: {include:{professional:true}} } });
     if (!entry) break;
     const claimed = await db.notification.updateMany({ where: { id: entry.id, status: 'Na fila' }, data: { status: 'Enviando', claimedAt: new Date() } });
     if (!claimed.count) continue;
+    const requeue=()=>db.notification.update({where:{id:entry.id},data:{status:'Na fila',claimedAt:null,error:null}});
     if(entry.kind.startsWith('followup-')){
       let data;
       try{
@@ -70,6 +85,7 @@ export async function processNotifications({includeReminders=true,db=prisma,send
           processed++;
         }
       }catch(error){
+        if(error.offline&&!error.uncertain){await requeue();break;}
         data={status:error.uncertain===false?'Falhou':'Inconclusiva',error:'Confira o envio do pós-atendimento no WhatsApp.'};
       }
       await db.notification.update({where:{id:entry.id},data});
@@ -96,12 +112,10 @@ export async function processNotifications({includeReminders=true,db=prisma,send
       const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_ACCOUNT_SID}/Messages.json`, { method: 'POST', headers: { Authorization: `Basic ${Buffer.from(`${process.env.TWILIO_ACCOUNT_SID}:${process.env.TWILIO_AUTH_TOKEN}`).toString('base64')}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: payload, signal: AbortSignal.timeout(15000) });
       const data = await response.json();
       await db.notification.update({ where: { id: entry.id }, data: { status: response.ok && data.sid ? 'Aceita pelo Twilio' : response.status >= 500 ? 'Inconclusiva' : 'Falhou', sid: data.sid || null, error: response.ok ? null : 'Provedor não aceitou o envio. Confira as configurações e o número.' } });
-    } catch(error) { await db.notification.update({ where: { id: entry.id }, data: { status: error.uncertain===false?'Falhou':'Inconclusiva', error: error.uncertain===false?error.message:'Resposta do provedor desconhecida. Não repetir automaticamente.' } }); }
+    } catch(error) {
+      if(error.offline&&!error.uncertain){await requeue();break;}
+      await db.notification.update({ where: { id: entry.id }, data: { status: error.uncertain===false?'Falhou':'Inconclusiva', error: error.uncertain===false?error.message:'Resposta do provedor desconhecida. Não repetir automaticamente.' } }); }
     processed++;
   }
   return { processed, configured: true };
 }
-
-
-
-

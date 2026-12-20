@@ -16,19 +16,28 @@ export function decryptAuth(value){
   const decipher=createDecipheriv('aes-256-gcm',key(),iv);decipher.setAuthTag(tag);
   return JSON.parse(Buffer.concat([decipher.update(content),decipher.final()]).toString('utf8'),BufferJSON.reviver);
 }
-export async function databaseAuth(db){
-  const read=async id=>{const row=await db.baileysAuth.findUnique({where:{id}});return row?decryptAuth(row.encrypted):null;};
-  const creds=await read('creds')||initAuthCreds();
-  let writes=Promise.resolve(),closed=false;
+export async function databaseAuth(db,onFailure=()=>{}){
+  const read=async id=>{const row=await db.baileysAuth.findUnique({where:{id}});if(!row)return null;
+    try{return decryptAuth(row.encrypted);}
+    catch{const error=Object.assign(new Error('Não foi possível ler a sessão salva.'),{invalidAuth:true});onFailure(error);throw error;}};
+  const saved=await read('creds');
+  if(saved&&(!saved.noiseKey?.private||!saved.signedIdentityKey?.private||!saved.signedPreKey?.keyPair?.private)){
+    throw Object.assign(new Error('Credenciais incompletas.'),{invalidAuth:true});
+  }
+  const creds=saved||initAuthCreds();
+  let writes=Promise.resolve(),closed=false,failure;
   const enqueue=work=>{
     if(closed)return Promise.reject(new Error('Sessão encerrada.'));
-    const result=writes.then(work);writes=result.catch(()=>{});return result;
+    const result=writes.then(()=>{if(failure)throw failure;return work();});
+    writes=result.catch(err=>{if(!failure){failure=err;onFailure(err);}});
+    return result;
   };
-  const put=(id,value)=>db.baileysAuth.upsert({where:{id},create:{id,encrypted:encryptAuth(value)},update:{encrypted:encryptAuth(value)}});
   return {
+    saved:!!saved,
     state:{creds,keys:{
       async get(type,ids){
         await writes;
+        if(failure)throw failure;
         const entries=await Promise.all(ids.map(async id=>{let value=await read(`${type}:${id}`);if(type==='app-state-sync-key'&&value)value=proto.Message.AppStateSyncKeyData.fromObject(value);return [id,value];}));
         return Object.fromEntries(entries);
       },
@@ -36,11 +45,15 @@ export async function databaseAuth(db){
         for(const [type,entries] of Object.entries(data))for(const [id,value] of Object.entries(entries)){
           const where={id:`${type}:${id}`};
           if(value==null)await tx.baileysAuth.deleteMany({where});
-          else {const encrypted=encryptAuth(value);await tx.baileysAuth.upsert({where,create:{...where,encrypted},update:{encrypted}});}
+          else {const encrypted=encryptAuth(value);const row=await tx.baileysAuth.upsert({where,create:{...where,encrypted},update:{encrypted}});if(row.encrypted!==encrypted)throw new Error("Falha ao persistir chaves.");}
         }
       }));}
     }},
-    saveCreds:()=>enqueue(()=>put('creds',creds)),
+    saveCreds:()=>enqueue(async()=>{
+      const encrypted=encryptAuth(creds);
+      const row=await db.baileysAuth.upsert({where:{id:'creds'},create:{id:'creds',encrypted},update:{encrypted}});
+      if(row.encrypted!==encrypted)throw new Error('Falha ao persistir credenciais.');
+    }),
     async close(){closed=true;await writes;}
   };
 }
