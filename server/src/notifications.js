@@ -1,3 +1,4 @@
+import {skipFollowUp,retouchText} from './follow-ups.js';
 ﻿import {ensureProtocol} from './protocol.js';
 import { prisma } from './db.js';
 import {queueBookingEmail,scheduleBookingEmails} from './booking-email.js';
@@ -56,6 +57,24 @@ export async function processNotifications({includeReminders=true,db=prisma,send
     if (!entry) break;
     const claimed = await db.notification.updateMany({ where: { id: entry.id, status: 'Na fila' }, data: { status: 'Enviando', claimedAt: new Date() } });
     if (!claimed.count) continue;
+    if(entry.kind.startsWith('followup-')){
+      let data;
+      try{
+        if(await skipFollowUp(db,entry))data={status:'Cancelada',error:'Prazo encerrado, retorno já agendado ou autorização indisponível.'};
+        else if(whatsappProvider()!=='baileys')data={status:'Falhou',error:'O pós-atendimento requer WhatsApp via Baileys.'};
+        else{
+          const body=['followup-selagem','followup-mechas'].includes(entry.kind)
+            ?retouchText(entry.booking,entry.kind.slice('followup-'.length)):entry.body;
+          const result=await sendBaileys(entry.phone,body);
+          data={status:result.status,sid:result.sid,error:null,body};
+          processed++;
+        }
+      }catch(error){
+        data={status:error.uncertain===false?'Falhou':'Inconclusiva',error:'Confira o envio do pós-atendimento no WhatsApp.'};
+      }
+      await db.notification.update({where:{id:entry.id},data});
+      continue;
+    }
     const cancellation=entry.kind==='cancellation-client';
     if (entry.booking.isTest || entry.booking.status !== (cancellation?'Cancelado':'Confirmado') || !entry.booking.whatsappConsent || (cancellation&&!cancellationConfigured())) { await db.notification.update({ where: { id: entry.id }, data: { status: 'Cancelada' } }); continue; }
     const startAt=new Date(dateString(entry.booking.bookingDate)+'T'+minutesToTime(entry.booking.startMinute)+':00-05:00');

@@ -74,6 +74,8 @@ model Booking {
   expiresAt DateTime? @db.Timestamptz(6) @map("expires_at")
   createdAt DateTime @default(now()) @db.Timestamptz(6) @map("created_at")
   segments Json @default("[]")
+  autoComplete Boolean @default(true) @map("auto_complete")
+  followUpConsent Boolean @default(false) @map("follow_up_consent")
   whatsappConsent Boolean @default(false) @map("whatsapp_consent")
   paid Boolean @default(false)
   customerId Int? @map("customer_id")

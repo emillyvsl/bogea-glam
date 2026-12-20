@@ -99,7 +99,7 @@ export async function createBooking(body, user, manual = false, transaction = lo
         startMinute, endMinute: plan.end, segments: plan.segments, totalMinutes: ctx.duration,
         totalPrice: plan.totalPrice, surcharge:plan.surcharge, groupId, deposit:(Math.round(cents*.3)-previous)/100,
         status: manual ? 'Confirmado' : 'Aguardando pagamento', expiresAt,
-        whatsappConsent: body.whatsappConsent === true, paid: manual && body.depositReceived === true
+        followUpConsent:body.followUpConsent===true, whatsappConsent: body.whatsappConsent === true, paid: manual && body.depositReceived === true
       } });
       if(manual){await queueConfirmation(tx,booking);await queueGoogleCalendar(tx,booking);}
       rows.push(booking);

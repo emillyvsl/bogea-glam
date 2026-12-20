@@ -11,7 +11,7 @@ import {api,money,dateLabel,time} from './api';
 const normalized=value=>String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 export default function ManualBooking({workspace,save,onCancel}){
   const [items,setItems]=useState([]);
-  const [form,setForm]=useState({clientName:'',internalNotes:'',birthDate:'',birthdayConsent:false,whatsapp:'',clientEmail:'',serviceIds:[],serviceDurations:{},professionalId:'',date:'',startMinute:null,whatsappConsent:false,depositReceived:false});
+  const [form,setForm]=useState({clientName:'',internalNotes:'',birthDate:'',birthdayConsent:false,whatsapp:'',clientEmail:'',serviceIds:[],serviceDurations:{},professionalId:'',date:'',startMinute:null,whatsappConsent:false,followUpConsent:false,depositReceived:false});
   const [slots,setSlots]=useState([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[query,setQuery]=useState(''),[refresh,setRefresh]=useState(0);
   const [clientOptions,setClientOptions]=useState([]),[clientSearchOpen,setClientSearchOpen]=useState(false),[clientSearchBusy,setClientSearchBusy]=useState(false),[clientSearchError,setClientSearchError]=useState('');
   useEffect(()=>{
@@ -22,7 +22,7 @@ export default function ManualBooking({workspace,save,onCancel}){
     return()=>{clearTimeout(timer);controller.abort();};
   },[form.clientName,clientSearchOpen]);
   function selectClient(client){
-    setForm(current=>({...current,clientName:client.name,whatsapp:formatWhatsApp(client.whatsapp),clientEmail:client.email,birthDate:client.birthDate,birthdayConsent:client.birthdayConsent===true,whatsappConsent:client.whatsappConsent===true}));
+    setForm(current=>({...current,clientName:client.name,followUpConsent:false,whatsapp:formatWhatsApp(client.whatsapp),clientEmail:client.email,birthDate:client.birthDate,birthdayConsent:client.birthdayConsent===true,whatsappConsent:client.whatsappConsent===true}));
     setClientSearchOpen(false);setClientOptions([]);
   }
   const services=workspace.services.filter(s=>s.active),selected=form.serviceIds.map(id=>services.find(s=>s.id===id)).filter(Boolean);
@@ -90,7 +90,7 @@ export default function ManualBooking({workspace,save,onCancel}){
     if(!chosenSlot){setError('Escolha um horário disponível antes de confirmar.');return;}
     if(await save('/bookings/manual',{...form,items:[...items,current],expectedTotalPrice:chosenSlot?.totalPrice,professionalId:Number(form.professionalId)})){
       setItems([]);
-      setForm(current=>({...current,clientName:'',internalNotes:'',birthDate:'',birthdayConsent:false,whatsapp:'',clientEmail:'',serviceDurations:{},startMinute:null,whatsappConsent:false,depositReceived:false}));setRefresh(value=>value+1);
+      setForm(current=>({...current,clientName:'',internalNotes:'',birthDate:'',birthdayConsent:false,whatsapp:'',clientEmail:'',serviceDurations:{},startMinute:null,whatsappConsent:false,followUpConsent:false,depositReceived:false}));setRefresh(value=>value+1);
     }
   }
   return <><form className="editor manual-booking" onSubmit={submit}><h3 className="manual-section-title">Dados da responsável</h3>
@@ -130,6 +130,7 @@ export default function ManualBooking({workspace,save,onCancel}){
         }}/>)}
       </div>}
     {chosenSlot&&<p className="service-surcharge">Neste horário: {money(chosenSlot.totalPrice)}{chosenSlot.surcharge>0?` (inclui ${money(chosenSlot.surcharge)} de taxa)`:""}.</p>}{chosenSlot?.serviceSegments?.length>1&&<div className="service-order-summary"><strong>Ordem dos serviços</strong>{chosenSlot.serviceSegments.map((part,index)=><p key={index}>{part.name}: {time(part.start)}–{time(part.end)}{part.surcharge>0?` · + ${money(part.surcharge)} de horário extra`:""}</p>)}</div>}<BookingGroup onRemoveCurrent={removeCurrent} items={items} setItems={setItems} current={current} onAdd={addAppointment} busy={busy}/><div className="manual-options"><label className="check-label"><input type="checkbox" checked={form.whatsappConsent} onChange={e=>setForm({...form,whatsappConsent:e.target.checked})}/>Cliente autorizou mensagens no WhatsApp</label>
+    <label className="check-label"><input type="checkbox" checked={form.followUpConsent} onChange={e=>setForm({...form,followUpConsent:e.target.checked})}/>Cliente autorizou pedidos de avaliação e lembretes de retoque pelo WhatsApp</label>
     <label className="check-label"><input type="checkbox" checked={form.depositReceived} onChange={e=>setForm({...form,depositReceived:e.target.checked})}/>Sinal recebido por outro meio</label>
     </div><div className="manual-submit"><small>O atendimento será confirmado diretamente na agenda.</small><button className="primary-button" disabled={!chosenSlot||busy||!!error||!form.serviceIds.length||!form.professionalId}>Confirmar atendimento</button><button type="button" className="outline-button" onClick={onCancel}>Cancelar</button></div>
   </form>

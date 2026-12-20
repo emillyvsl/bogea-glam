@@ -1,3 +1,5 @@
+import {completeAppointments,dueForCompletion} from './automatic-completion.js';
+import {followUpPlan,skipFollowUp,queueFollowUps} from './follow-ups.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {queueCancellation,queueConfirmation,processNotifications} from './notifications.js';
@@ -67,4 +69,76 @@ test('cancellation template includes appointment data without disclosing interna
   assert.match(text,/Agendamento cancelado/);assert.match(text,/Maria/);assert.match(text,/Vitória/);
   assert.match(text,/Escova \+ Corte/);assert.match(text,/01\/01\/2020, às 09h/);assert.match(text,/BG-TEST/);
   assert.doesNotMatch(text,/Anotação interna|Sinal|Total|R\$|estorno/i);
+});
+
+const visit=()=>({...booking(),followUpConsent:true,whatsappConsent:false,status:'Concluído',bookingDate:new Date('2031-01-31'),endMinute:600});
+test('one feedback per visit, local end time and calendar months',()=>{
+  const b=visit();
+  const rows=followUpPlan([{...b,serviceNames:['Maquiagem social','Selagem raiz']},
+    {...b,endMinute:660,serviceNames:['Penteado com escova','Mechas loiras']}]);
+  assert.deepEqual(rows.map(r=>r.scheduledAt.toISOString()),[
+    '2031-02-01T16:00:00.000Z','2031-02-07T16:00:00.000Z',
+    '2031-04-30T16:00:00.000Z','2031-05-31T16:00:00.000Z'
+  ]);
+  assert.match(rows[0].body,/da maquiagem e do penteado/);
+  assert.match(rows[1].body,/da selagem e das mechas/);
+  assert.match(rows[2].body,/\/agendar\?busca=selagem$/);
+  assert.match(rows[3].body,/\/agendar\?busca=mechas$/);
+  assert.doesNotMatch(rows[2].body+rows[3].body,/localhost/);
+  for(const patch of [{isTest:true},{followUpConsent:false},{status:'Cancelado'},{status:'Confirmado'},{serviceNames:['Curso de maquiagem profissional','Teste de mechas']}]){
+    assert.deepEqual(followUpPlan([{...b,serviceNames:['Selagem total'],...patch}]),[]);
+  }
+});
+test('follow-up uses a separate permission and sends the queued text only once',async()=>{
+  const b={...visit(),serviceNames:['Maquiagem express']};
+  const {db,rows}=fixture(b);
+  const [row]=followUpPlan([b]);
+  rows.push({...row,id:1,booking:b,phone:b.whatsapp,status:'Na fila',scheduledAt:new Date(Date.now()-500)});
+  const sent=[];
+  const send=async(phone,text)=>{sent.push([phone,text]);return {status:'Enviada',sid:'test'}};
+  await run(db,send);
+  await run(db,send);
+  assert.deepEqual(sent,[[b.whatsapp,row.body]]);
+});
+test('group completion updates the same queued feedback and avoids a redundant retouch',async()=>{
+  const first={...visit(),groupId:'group',serviceNames:['Maquiagem social']};
+  const visits=[first],rows=[];
+  const db={booking:{findMany:async()=>visits},notification:{
+    findFirst:async({where})=>rows.find(r=>r.kind===where.kind),
+    create:async({data})=>rows.push({...data,id:1,status:'Na fila'}),
+    updateMany:async({data})=>Object.assign(rows[0],data)
+  }};
+  await queueFollowUps(db,first);
+  visits.push({...first,id:2,serviceNames:['Penteado'],endMinute:720});
+  await queueFollowUps(db,visits[1]);
+  assert.equal(rows.length,1);
+  assert.match(rows[0].body,/penteado/);
+  assert.equal(rows[0].scheduledAt.toISOString(),'2031-02-01T17:00:00.000Z');
+  const entry={booking:first,phone:first.whatsapp,kind:'followup-selagem',scheduledAt:new Date()};
+  assert.equal(await skipFollowUp(db,entry),false);
+  visits.push({serviceNames:['Selagem raiz']});
+  assert.equal(await skipFollowUp(db,entry),true);
+  assert.equal(await skipFollowUp(db,{...entry,booking:{...first,followUpConsent:false}}),true);
+});
+
+test('automatic completion follows the Rio Branco end minute and only eligible statuses',async()=>{
+  const now=new Date('2031-02-01T04:59:00Z');
+  const where=dueForCompletion(now);
+  assert.equal(where.OR[1].bookingDate.toISOString(),'2031-01-31T00:00:00.000Z');
+  assert.equal(where.OR[1].endMinute.lte,1439);
+  assert.equal(where.OR[0].bookingDate.lt.toISOString(),'2031-01-31T00:00:00.000Z');
+  assert.deepEqual(where.status.in,['Confirmado','Em atendimento']);
+  assert.equal(where.isTest,false);
+  assert.equal(where.autoComplete,true);
+  const b={...visit(),status:'Confirmado',serviceNames:['Selagem raiz']};
+  const messages=[];
+  const db={
+    booking:{findMany:async()=>b.status==='Confirmado'?[b]:[],update:async({data})=>Object.assign(b,data)},
+    notification:{findFirst:async()=>null,create:async({data})=>messages.push(data)},
+    googleCalendarSync:{upsert:async()=>{}}
+  };
+  assert.equal(await completeAppointments(now,work=>work(db)),1);
+  assert.equal(b.status,'Concluído');
+  assert.equal(await completeAppointments(now,work=>work(db)),0);
+  assert.deepEqual(messages.map(m=>m.kind),['followup-hair','followup-selagem']);
 });

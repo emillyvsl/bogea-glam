@@ -1,3 +1,4 @@
+import {queueFollowUps} from './follow-ups.js';
 import {birthdayContacts} from './birthdays.js';
 import {registerGoogleCalendar} from './google-calendar-routes.js';
 import {queueGoogleCalendar} from './google-calendar.js';
@@ -230,6 +231,7 @@ app.patch('/api/bookings/:id/status', requireStaff, async (req,res) => {
       }
       const result = await tx.booking.update({ where: { id:b.id }, data: { status: req.body.status, ...(req.body.status==='Cancelado'?{cancellationReason:reason}:{}), paid: b.paid || (isRoot(req.user) && req.body.depositReceived === true), ...(req.body.status === 'Confirmado' ? { expiresAt: null } : {}) } });
       if (result.status === 'Confirmado') await queueConfirmation(tx,result);
+      if (result.status === 'Concluído') await queueFollowUps(tx,result);
       await queueGoogleCalendar(tx,result);
       if (result.status === 'Cancelado') await queueCancellation(tx,result);
       if(result.id===id)updatedBooking=result;
