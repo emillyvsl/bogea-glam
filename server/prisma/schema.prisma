@@ -265,5 +265,8 @@ model BaileysConnectionEvent {
   retryAt DateTime? @map("retry_at") @db.Timestamptz(6)
   badMac Int @default(0) @map("bad_mac")
   decryptFailures Int @default(0) @map("decrypt_failures")
+  recoveryRequired Boolean @default(false) @map("recovery_required")
+  lastManualAt DateTime? @map("last_manual_at") @db.Timestamptz(6)
+  @@index([createdAt])
   @@map("baileys_connection_events")
 }

@@ -47,6 +47,7 @@ export function scheduleNotificationDispatch(){
   });
 }
 const pendingDispatches=new Set();
+const workerByDb=new WeakMap();
 let stopping=false;
 export function drainNotifications(){
   stopping=true;
@@ -54,9 +55,12 @@ export function drainNotifications(){
 }
 export function processNotifications(options){
   if(stopping)return Promise.resolve({processed:0});
+  const database=options?.db||prisma;
+  if(workerByDb.has(database))return workerByDb.get(database);
   const task=dispatchNotifications(options);
+  workerByDb.set(database,task);
   pendingDispatches.add(task);
-  const done=()=>pendingDispatches.delete(task);
+  const done=()=>{pendingDispatches.delete(task);workerByDb.delete(database);};
   task.then(done,done);
   return task;
 }

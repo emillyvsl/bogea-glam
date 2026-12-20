@@ -9,7 +9,7 @@ export function whatsappNumber(value){
   if(!/^\d{12,15}$/.test(number))throw Object.assign(new Error('Informe DDI, DDD e número válidos.'),{uncertain:false});
   return number;
 }
-export async function sendWithTyping(socket,to,text,{delayMs=typingDelay(),wait=sleep,onSent=()=>{}}={}){
+export async function sendWithTyping(socket,to,text,{delayMs=typingDelay(),wait=sleep,beforeSend=async()=>{},onSent=()=>{}}={}){
   const number=whatsappNumber(to);
   let jid=number+'@s.whatsapp.net';
   let attempted=false;
@@ -23,6 +23,7 @@ export async function sendWithTyping(socket,to,text,{delayMs=typingDelay(),wait=
     await socket.sendPresenceUpdate('composing',jid);
     await wait(delayMs);
     await socket.sendPresenceUpdate('paused',jid);
+    await beforeSend();
     attempted=true;
     const result=await socket.sendMessage(jid,{text});
     if(!result?.key?.id)throw new Error('Envio sem confirmação.');

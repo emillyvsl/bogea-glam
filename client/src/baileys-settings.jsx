@@ -12,9 +12,11 @@ export default function BaileysSettings({root=false}){
     const refresh=()=>api('/admin/whatsapp/baileys').then(result=>{if(active){setData(result);setLoadError('');}}).catch(e=>{if(active)setLoadError(e.message);});
     refresh();const timer=setInterval(refresh,4000);return()=>{active=false;clearInterval(timer);};
   },[]);
-  async function action(work){setBusy(true);try{await work();await load();}catch(e){showError(e.message);}finally{setBusy(false);}}
+  const inProgress=React.useRef(false);
+  async function action(work){if(inProgress.current)return;inProgress.current=true;setBusy(true);try{await work();await load();}catch(e){showError(e.message);}finally{inProgress.current=false;setBusy(false);}}
   if(!data)return <section className="baileys-settings"><h3>WhatsApp com Baileys</h3>{loadError?<><p className="notice" role="alert">Não foi possível consultar a conexão. Confira se o backend foi atualizado. {loadError}</p><button type="button" className="outline-button" onClick={()=>load().catch(e=>setLoadError(e.message))}>Tentar novamente</button></>:<p>Carregando conexão do WhatsApp…</p>}</section>;
-  const setup=data.setup||{},ready=data.configured&&setup.databaseReady!==false,connected=data.status==='connected';
+  const coolingDown=data.manualAfter&&new Date(data.manualAfter).getTime()>Date.now();
+  const setup=data.setup||{},ready=!data.paused&&data.configured&&setup.databaseReady!==false,connected=data.status==='connected';
   const pending=[
     [setup.providerSelected??data.configured,'Selecionar Baileys no servidor','Defina WHATSAPP_PROVIDER=baileys e reinicie o backend.'],
     [setup.keyConfigured??data.configured,'Configurar chave de sessão','Defina BAILEYS_AUTH_ENCRYPTION_KEY com uma chave de 64 caracteres hexadecimais.'],
@@ -22,11 +24,13 @@ export default function BaileysSettings({root=false}){
     [connected,'Vincular o WhatsApp do salão','Clique em conectar e use o QR ou o código pelo telefone.']
   ];
   return <section className="baileys-settings"><header><h3>WhatsApp com Baileys</h3><span role="status">{labels[data.status]||data.status}{data.number?` · +${data.number}`:''}</span></header>
-    {root&&!connected&&data.status!=='invalid'&&<div className="baileys-checklist"><h4>O que falta para conectar</h4><ol>{pending.map(([done,title,help])=><li key={title} className={done?'complete':''}><strong>{done?'✓ ':''}{title}</strong>{!done&&<small>{help}</small>}</li>)}</ol>
+    {data.paused&&<p role="status">Conexões pausadas no servidor para manutenção.</p>}
+    {coolingDown&&!connected&&<p role="status">Aguarde até {new Date(data.manualAfter).toLocaleTimeString('pt-BR',{timeZone:'America/Rio_Branco'})} para tentar novamente.</p>}
+    {root&&!data.paused&&!connected&&data.status!=='invalid'&&<div className="baileys-checklist"><h4>O que falta para conectar</h4><ol>{pending.map(([done,title,help])=><li key={title} className={done?'complete':''}><strong>{done?'✓ ':''}{title}</strong>{!done&&<small>{help}</small>}</li>)}</ol>
     {!ready&&<details><summary>Como configurar no servidor</summary><p>Configure o provedor e a chave no ambiente do backend. Aplique a migração, gere o Prisma e reinicie o serviço.</p><pre>WHATSAPP_PROVIDER=baileys{'\n'}BAILEYS_AUTH_ENCRYPTION_KEY=sua_chave_de_64_caracteres{'\n'}BAILEYS_TYPING_DELAY_MS=3000</pre><p>Para gerar a chave, execute no servidor:</p><pre>node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"</pre><p>Na raiz do projeto:</p><pre>npm run db:deploy{'\n'}npm --prefix server run db:generate</pre><small>Mantenha a chave privada e a mesma nos próximos deploys. No Windows, pare o backend antes de gerar o Prisma.</small></details>}</div>}
     {loadError&&<p className="notice" role="alert">{loadError}</p>}{data.error&&<p className="notice" role="alert">{data.error}</p>}
     {data.status==='invalid'&&<p>As mensagens pendentes continuam na fila. A sessão foi preservada. Antes de remover o vínculo, confira a chave do servidor e os dispositivos conectados no WhatsApp.</p>}
-    {root&&data.status==='invalid'&&<button type="button" className="outline-button" disabled={busy||!ready} onClick={()=>action(async()=>{
+    {root&&data.status==='invalid'&&<button type="button" className="outline-button" disabled={busy||coolingDown||!ready} onClick={()=>action(async()=>{
       if(await confirmAction('Testar a sessão salva?','Use após conferir a configuração. O sistema tentará recuperar o vínculo sem apagar os dados nem gerar um QR Code.','Testar sessão'))await send('/admin/whatsapp/baileys/retry-saved',{});
     })}>Testar sessão salva</button>}
     {data.retryAt&&<p role="status">Tentativa {data.attempt} de 8 prevista para {new Date(data.retryAt).toLocaleTimeString('pt-BR',{timeZone:'America/Rio_Branco'})} (Rio Branco).</p>}
@@ -42,8 +46,8 @@ export default function BaileysSettings({root=false}){
     {data.qr&&<div className="baileys-qr"><img src={data.qr} width="280" height="280" alt="QR code para conectar o WhatsApp do salão"/><p>No WhatsApp, abra Configurações → Dispositivos conectados → Conectar dispositivo e escaneie este código.</p></div>}
     {data.status==='qr'&&<form onSubmit={e=>{e.preventDefault();action(()=>send('/admin/whatsapp/baileys/pairing',{phone}));}}><label>Conectar pelo próprio telefone<input type="tel" required value={phone} onChange={e=>setPhone(e.target.value)} placeholder="55 + DDD + número do salão"/></label><button type="submit" className="outline-button" disabled={busy}>Gerar código de conexão</button></form>}
     {data.code&&<div className="baileys-pairing"><strong>{data.code}</strong><p>No WhatsApp, escolha conectar dispositivo usando número de telefone e digite este código.</p></div>}
-    <div className="google-actions"><button type="button" className="gold-button" disabled={busy||!ready||['connected','connecting','reconnecting','qr','invalid'].includes(data.status)} onClick={()=>action(()=>send('/admin/whatsapp/baileys/connect',{}))}>Conectar WhatsApp</button>
-    {root&&data.status!=='disconnected'&&<button type="button" className="outline-button" disabled={busy} onClick={()=>action(async()=>{if(await confirmAction('Desconectar WhatsApp?','Esta ação remove as credenciais salvas. Será necessário autorizar um novo pareamento. As mensagens pendentes continuarão na fila.','Desconectar'))await send('/admin/whatsapp/baileys',{},'DELETE');})}>Desconectar</button>}</div>
+    <div className="google-actions"><button type="button" className="gold-button" disabled={busy||coolingDown||!ready||['connected','connecting','reconnecting','qr','invalid'].includes(data.status)} onClick={()=>action(()=>send('/admin/whatsapp/baileys/connect',{}))}>Conectar WhatsApp</button>
+    {root&&!data.paused&&data.status!=='disconnected'&&<button type="button" className="outline-button" disabled={busy} onClick={()=>action(async()=>{if(await confirmAction('Desconectar WhatsApp?','Esta ação remove as credenciais salvas. Será necessário autorizar um novo pareamento. As mensagens pendentes continuarão na fila.','Desconectar'))await send('/admin/whatsapp/baileys',{},'DELETE');})}>Desconectar</button>}</div>
     {root&&<><form className="baileys-message" onSubmit={e=>{e.preventDefault();setResult('');action(async()=>{const response=await send('/admin/whatsapp/baileys/message',{phone:destination,text});setResult(response.message);showSuccess('Mensagem aceita pelo Baileys.');});}}>
       <h3>Enviar mensagem</h3><p>{connected?'Escolha o destino e escreva sua mensagem.':'Conecte o WhatsApp acima para liberar o envio.'}</p>
       <fieldset disabled={busy||!connected||!ready}><label>WhatsApp de destino<input type="tel" required autoComplete="tel" value={destination} onChange={e=>setDestination(e.target.value)} placeholder="(68) 99999-9999"/></label><label>Mensagem<textarea required rows={5} maxLength={2000} value={text} onChange={e=>setText(e.target.value)} placeholder="Escreva a mensagem para a cliente…"/></label><small>{text.length}/2000 caracteres · Digitando por {data.typingDelayMs/1000} segundos antes do envio.</small><button className="gold-button" disabled={!text.trim()}>{busy?'Enviando…':'Enviar pelo WhatsApp'}</button></fieldset>

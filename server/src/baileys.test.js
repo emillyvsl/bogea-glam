@@ -259,7 +259,7 @@ test('stable connection resets attempts, lock loss ends only the socket without 
 test('no socket without ownership, no QR on automatic recovery, no stale retry on shutdown',async()=>{
   const busy=simulate([],{claim:async()=>null});
   await busy.instance.resume();
-  await busy.instance.shutdown();busy.timers[0].fn();await tick();
+  await busy.instance.shutdown();busy.timers.at(-1).fn();await tick();
   assert.equal(busy.sockets.length,0);
   const a=simulate();
   await a.instance.resume();
@@ -297,7 +297,7 @@ test('unreadable credentials and failed writes stop storage without replacing sa
   await assert.rejects(auth.state.keys.set({session:{test:{key:'value'}}}));
   await assert.rejects(auth.saveCreds());
   assert.equal(failures,1);
-  await auth.close();
+  await assert.rejects(auth.close(),/offline/);
 });
 
 test('explicit recovery only reuses saved credentials, never creating a QR',async()=>{
@@ -318,7 +318,7 @@ test('replacement stops retries and deployment drains queued writes without logo
   await a.instance.resume();
   a.sockets[0].close(440);
   assert.equal(a.instance.status().status,'failed');
-  assert.equal(a.timers.length,0);
+  assert.ok(a.timers.every(timer=>timer.cancelled));
   await a.instance.shutdown();
   const b=simulate();
   await b.instance.resume();
@@ -330,4 +330,172 @@ test('replacement stops retries and deployment drains queued writes without logo
   assert.equal(b.saved.length,1);
   assert.ok(b.rows.has('creds'));
   assert.equal(b.instance.status().status,'disconnected');
+});
+
+test('maintenance blocks resume, user connect and reset before owner or auth access',async t=>{
+  const prior=process.env.BAILEYS_AUTO_RESUME;
+  t.after(()=>{if(prior===undefined)delete process.env.BAILEYS_AUTO_RESUME;else process.env.BAILEYS_AUTO_RESUME=prior;});
+  process.env.BAILEYS_AUTO_RESUME=' FALSE ';
+  let claims=0;
+  const a=simulate([],{claim:async()=>{claims++;return null;}});
+  await a.instance.resume();await a.instance.connect();
+  await assert.rejects(a.instance.disconnect(),{status:409});
+  assert.equal(claims,0);
+  assert.equal(a.instance.status().paused,true);
+  assert.ok(a.rows.has('creds'));
+  await a.instance.shutdown();
+});
+
+test('recovery is single flight and remains blocked on restart until stable',async()=>{
+  const history=[{status:'invalid',attempt:3}];
+  const a=simulate(history);
+  await a.instance.resume();
+  const actions=await Promise.allSettled(Array.from({length:12},()=>a.instance.retrySaved()));
+  assert.equal(actions.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(a.sockets.length,1);
+  a.sockets[0].open();
+  await a.instance.shutdown();
+  const b=simulate(history);
+  await b.instance.resume();
+  assert.equal(b.instance.status().status,'invalid');
+  assert.equal(b.instance.status().attempt,3);
+  await assert.rejects(b.instance.retrySaved(),{status:429});
+  assert.equal(b.sockets.length,0);
+  await b.instance.shutdown();
+});
+
+test('watchdog stops a stalled socket, blocks manual bypass and retains backoff across restart',async()=>{
+  const history=[];
+  const a=simulate(history);
+  await a.instance.resume();
+  a.timers.at(-1).fn();
+  assert.equal(a.stats().ended,1);
+  assert.equal(a.instance.status().attempt,1);
+  await a.instance.connect();
+  assert.equal(a.sockets.length,1);
+  await a.instance.shutdown();
+  const b=simulate(history);
+  await b.instance.resume();
+  assert.equal(b.sockets.length,0);
+  assert.equal(b.instance.status().attempt,1);
+  assert.ok(b.timers.some(t=>t.ms<=2000&&!t.cancelled));
+  await b.instance.shutdown();
+});
+
+test('a deployment during the last retry cannot refill the retry budget',async()=>{
+  const a=simulate([{status:'reconnecting',attempt:8,retryAt:null}]);
+  await a.instance.resume();
+  assert.equal(a.sockets.length,0);
+  assert.equal(a.instance.status().status,'failed');
+  await assert.rejects(a.instance.connect(),{status:429});
+  await a.instance.shutdown();
+});
+
+test('a hung version query expires; its late response cannot create a socket',async()=>{
+  let finish;
+  const a=simulate([],{latest:()=>new Promise(resolve=>{finish=resolve;})});
+  const pending=a.instance.resume();
+  await tick();
+  a.timers[0].fn();
+  await pending;
+  finish({version:[2,3000,1]});await tick();
+  assert.equal(a.sockets.length,0);
+  assert.equal(a.instance.status().attempt,1);
+  await a.instance.shutdown();
+});
+
+test('journal write failure fails closed without recursive retries',async()=>{
+  let records=0;
+  const a=simulate([],{claim:async()=>({history:[],record:async()=>{records++;throw Error('db');},release:async()=>{}})});
+  await a.instance.resume();
+  assert.equal(a.instance.status().status,'failed');
+  assert.equal(a.sockets.length,0);
+  assert.equal(records,1);
+  await a.instance.shutdown();
+});
+
+test('shutdown waits for socket end, final credentials and key writes before releasing ownership',async()=>{
+  const steps=[];
+  const ev=new EventEmitter();
+  let finish;
+  const a=simulate([],{
+    claim:async()=>({history:[],record:async()=>{},release:async()=>steps.push('release')}),
+    makeSocket:()=>({ev,end:async()=>{ev.emit('creds.update',{registered:true});steps.push('end');}}),
+    loadAuth:async()=>({state:{creds:{me:{id:'test'}}},
+      saveCreds:async()=>steps.push('creds'),
+      close:async()=>{await new Promise(resolve=>{finish=resolve;});steps.push('flush');}})
+  });
+  await a.instance.resume();
+  const pending=a.instance.shutdown();
+  await tick();
+  assert.deepEqual(steps,['creds','end']);
+  finish();await pending;
+  assert.deepEqual(steps,['creds','end','flush','release']);
+});
+
+test('a session switch during typing stops delivery before sendMessage',async()=>{
+  const calls=[];
+  await assert.rejects(sendWithTyping({
+    sendPresenceUpdate:async()=>{},sendMessage:async()=>calls.push('sent')
+  },'68999999999','synthetic',{wait:async()=>{},beforeSend:async()=>{throw Error('lost');}}),{uncertain:false});
+  assert.deepEqual(calls,[]);
+});
+
+test('outbound queue stays serial and spaces sends after reconnect',async()=>{
+  let now=10000;
+  const times=[];
+  const a=simulate([],{
+    clock:()=>now,sleep:async ms=>{now+=ms;},
+    deliver:async(socket,number,text,{beforeSend})=>{await beforeSend();times.push(now);return {sid:'synthetic'};}
+  });
+  await a.instance.resume();
+  a.sockets[0].open();
+  await a.instance.send('68999999999','test');
+  a.sockets[0].close(408);
+  a.timers.at(-1).fn();await tick();
+  a.sockets[1].open();
+  await Promise.all(Array.from({length:3},()=>a.instance.send('68999999999','test')));
+  assert.deepEqual(times,[10000,13000,16000,19000]);
+  await a.instance.shutdown();
+});
+
+test('WhatsApp HTTP guards reject expired, inactive, cross-origin and insufficient role sessions',async t=>{
+  const {default:express}=await import('express');
+  const {registerAuth,adminGuard}=await import('./auth.js');
+  const app=express();
+  let session;
+  const db={session:{findUnique:async()=>session}};
+  app.use(express.json());
+  registerAuth(app,db);
+  registerBaileys(app,adminGuard(db,['ROOT','ADMIN']),adminGuard(db));
+  const retry=baileys.retrySaved;
+  let called=0;
+  baileys.retrySaved=async()=>{called++;return {status:'connecting'};};
+  const server=app.listen(0,'127.0.0.1');
+  t.after(()=>{baileys.retrySaved=retry;server.closeAllConnections();server.close();});
+  await new Promise(resolve=>server.once('listening',resolve));
+  const call=async(path,method='POST',origin)=> (await fetch(
+    'http://127.0.0.1:'+server.address().port+'/api/admin/whatsapp/baileys'+path,
+    {method,headers:{Cookie:'bogea_session=synthetic',...(origin?{Origin:origin}:{})}}
+  )).status;
+  assert.equal(await call('','GET'),401);
+  session={user:{active:true,role:'ROOT'},expiresAt:new Date(0)};
+  assert.equal(await call('/retry-saved'),401);
+  session.expiresAt=new Date(Date.now()+60000);
+  session.user.active=false;
+  assert.equal(await call('/retry-saved'),401);
+  session.user.active=true;
+  assert.equal(await call('/retry-saved','POST','https://untrusted.invalid'),403);
+  session.user.role='CLIENT';
+  assert.equal(await call('','GET'),403);
+  assert.equal(await call('/connect'),403);
+  assert.equal(await call('/pairing'),403);
+  session.user.role='MANAGER';
+  assert.equal(await call('/retry-saved'),403);
+  assert.equal(await call('/message'),403);
+  assert.equal(await call('','DELETE'),403);
+  assert.equal(called,0);
+  session.user.role='ADMIN';
+  assert.equal(await call('/retry-saved'),200);
+  assert.equal(called,1);
 });

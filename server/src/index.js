@@ -15,7 +15,7 @@ let completing=false,draining=false;
 prisma.$connect().then(async () => {
   await reconcileInterruptedCheckouts();
   await finishAppointments();
-  if(process.env.BAILEYS_AUTO_RESUME!=='false')baileys.resume().catch(()=>console.error('Não foi possível restaurar a conexão Baileys. Confira o painel WhatsApp.'));
+  baileys.resume().catch(()=>console.error('Não foi possível restaurar a conexão Baileys. Confira o painel WhatsApp.'));
   reconcilePaymentEvents().catch(()=>console.error('Falha na conciliação inicial.'));
   const http=app.listen(port, () => console.log(`Bogéa Glam API em http://localhost:${port}`));
   async function drain(){
