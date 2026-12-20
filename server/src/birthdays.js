@@ -38,7 +38,11 @@ export async function processBirthdays({db=prisma,now=new Date(),connected=()=>b
     if(!phone)continue;
     const entry=await db.$transaction(async tx=>{
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(5241, 2)`;
-      if(await tx.birthdayGreeting.findFirst({where:{year,aliases:{hasSome:aliases}}}))return null;
+      const existing=await tx.birthdayGreeting.findFirst({where:{year,aliases:{hasSome:aliases}}});
+      if(existing){
+        if(existing.status!=='Na fila')return null;
+        return tx.birthdayGreeting.update({where:{id:existing.id},data:{status:'Enviando',phone}});
+      }
       return tx.birthdayGreeting.create({data:{year,aliases,phone}});
     });
     if(!entry)continue;
@@ -47,6 +51,10 @@ export async function processBirthdays({db=prisma,now=new Date(),connected=()=>b
       await db.birthdayGreeting.update({where:{id:entry.id},data:{status:result.status,sid:result.sid,error:null}});
       processed++;
     }catch(error){
+      if(error.offline&&!error.uncertain){
+        await db.birthdayGreeting.update({where:{id:entry.id},data:{status:'Na fila'}});
+        break;
+      }
       // Never repeat an ambiguous send, including after a process restart.
       await db.birthdayGreeting.update({where:{id:entry.id},data:{status:error.uncertain===false?'Falhou':'Inconclusiva',error:'Envio não concluído. Conferir no WhatsApp antes de qualquer novo envio.'}});
     }

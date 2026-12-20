@@ -142,3 +142,24 @@ test('automatic completion follows the Rio Branco end minute and only eligible s
   assert.equal(await completeAppointments(now,work=>work(db)),0);
   assert.deepEqual(messages.map(m=>m.kind),['followup-hair','followup-selagem']);
 });
+
+test('connection lost before sending keeps the message queued; ambiguous sends are never replayed',async()=>{
+  const {db,rows,value}=fixture();
+  await queueCancellation(db,value);
+  await run(db,async()=>{throw Object.assign(new Error('offline'),{offline:true,uncertain:false});});
+  assert.equal(rows[0].status,'Na fila');
+  assert.equal(rows[0].claimedAt,null);
+  await run(db,async()=>{throw Object.assign(new Error('unknown'),{offline:true,uncertain:true});});
+  assert.equal(rows[0].status,'Inconclusiva');
+  await run(db,async()=>assert.fail('Repeated an ambiguous send'));
+});
+
+test('simultaneous workers claim one pending notification once',async()=>{
+  const {db,rows,value}=fixture();
+  await queueCancellation(db,value);
+  let count=0;
+  const send=async()=>{count++;await new Promise(resolve=>setImmediate(resolve));return {status:'Aceita pelo Baileys',sid:'test'};};
+  await Promise.all(Array.from({length:10},()=>run({...db},send)));
+  assert.equal(count,1);
+  assert.equal(rows[0].sid,'test');
+});

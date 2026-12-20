@@ -20,6 +20,10 @@ test('Signal session logs never expose keys while unrelated warnings and errors 
   assert.deepEqual(calls,[['info','API iniciada'],['warn','Falha de conexão'],['error','Erro do servidor']]);
 });
 
+const offline={
+  claim:async()=>({history:[],record:async()=>{},release:async()=>{}}),
+  latest:async()=>({version:[2,3000,1]})
+};
 function memoryDb(){
   const rows=new Map();
   const db={baileysAuth:{
@@ -68,7 +72,7 @@ test('send errors distinguish pre-send failures from unknown delivery; invalid n
 test('connection disables history and online presence and installs no message reader',async()=>{
   process.env.WHATSAPP_PROVIDER='baileys';
   const {db}=memoryDb(),events=new EventEmitter();let options,closed=false;
-  const instance=createBaileys({db,loadAuth:async()=>({state:{creds:{},keys:{}},saveCreds:async()=>{},close:async()=>{closed=true;}}),makeSocket:config=>{options=config;return {ev:events,logout:async()=>{},user:{id:'5568999999999:1@s.whatsapp.net'}};},qrImage:async()=> 'data:image/png;base64,test'});
+  const instance=createBaileys({...offline,db,loadAuth:async()=>({state:{creds:{},keys:{}},saveCreds:async()=>{},close:async()=>{closed=true;}}),makeSocket:config=>{options=config;return {ev:events,logout:async()=>{},user:{id:'5568999999999:1@s.whatsapp.net'}};},qrImage:async()=> 'data:image/png;base64,test'});
   await Promise.all([instance.connect(),instance.connect()]);
   assert.equal(options.markOnlineOnConnect,false);assert.equal(options.syncFullHistory,false);assert.equal(options.shouldSyncHistoryMessage({}),false);
   assert.deepEqual(events.eventNames().sort(),['connection.update','creds.update','messages.update']);
@@ -90,7 +94,7 @@ test('recipient lookup uses canonical WhatsApp JID and rejects unknown numbers b
 test('outgoing retry cache and delivery receipts work without consuming incoming message content',async()=>{
   process.env.WHATSAPP_PROVIDER='baileys';process.env.BAILEYS_TYPING_DELAY_MS='1000';
   const events=new EventEmitter();let options;
-  const instance=createBaileys({loadAuth:async()=>({state:{creds:{},keys:{}},saveCreds:async()=>{},close:async()=>{}}),makeSocket:config=>{options=config;return {ev:events,sendPresenceUpdate:async()=>{},sendMessage:async()=>({key:{id:'outbound-id'},message:{conversation:'Teste de saída'}})};}});
+  const instance=createBaileys({...offline,loadAuth:async()=>({state:{creds:{},keys:{}},saveCreds:async()=>{},close:async()=>{}}),makeSocket:config=>{options=config;return {ev:events,sendPresenceUpdate:async()=>{},sendMessage:async()=>({key:{id:'outbound-id'},message:{conversation:'Teste de saída'}})};}});
   try{
     await instance.connect();events.emit('connection.update',{connection:'open'});
     await instance.send('68999999999','Teste de saída');
@@ -150,7 +154,7 @@ test('manager can connect and view status but messaging and disconnect remain ro
   const app=Object.fromEntries(['get','post','delete'].map(method=>[method,(path,guard,handler)=>routes.set(method+path,{guard,handler})]));
   registerBaileys(app,root,manager);
   for(const path of ['get/api/admin/whatsapp/baileys','post/api/admin/whatsapp/baileys/connect','post/api/admin/whatsapp/baileys/pairing'])assert.equal(routes.get(path).guard,manager);
-  for(const path of ['post/api/admin/whatsapp/baileys/message','delete/api/admin/whatsapp/baileys'])assert.equal(routes.get(path).guard,root);
+  for(const path of ['post/api/admin/whatsapp/baileys/retry-saved','post/api/admin/whatsapp/baileys/message','delete/api/admin/whatsapp/baileys'])assert.equal(routes.get(path).guard,root);
   const previousStatus=baileys.status,previousConnect=baileys.connect;
   const state={status:'connected',number:'5568999999999',configured:true,lastSend:{destination:'private'},typingDelayMs:3000,error:'internal'};
   baileys.status=()=>state;baileys.connect=async()=>state;
@@ -162,4 +166,336 @@ test('manager can connect and view status but messaging and disconnect remain ro
     await routes.get('post/api/admin/whatsapp/baileys/connect').handler({user:{role:'ROOT'}},{json:value=>{data=value;}});
     assert.deepEqual(data,state);
   }finally{baileys.status=previousStatus;baileys.connect=previousConnect;}
+});
+
+function simulate(history=[],extra={}){
+  process.env.WHATSAPP_PROVIDER='baileys';
+  process.env.BAILEYS_AUTH_ENCRYPTION_KEY='ab'.repeat(32);
+  const {db,rows}=memoryDb();
+  rows.set('creds',{id:'creds'});
+  const sockets=[],timers=[],saved=[];
+  let lost,logouts=0,ended=0,images=0;
+  const instance=createBaileys({
+    ...offline,db,counts:{badMac:0,decryptFailures:0},
+    claim:async callback=>{
+      lost=callback;
+      return {history:[...history],record:async event=>{history.unshift(event);},release:async()=>{}};
+    },
+    later:(fn,ms)=>{const t={fn,ms};timers.push(t);return t;},
+    cancel:t=>{if(t)t.cancelled=true;},
+    loadAuth:async()=>({state:{creds:{me:{id:'mock'}},keys:{}},close:async()=>{},saveCreds:async()=>{saved.push(1);}}),
+    makeSocket:()=>{
+      const ev=new EventEmitter();
+      const socket={ev,end:()=>ended++,logout:async()=>logouts++,
+        open:()=>ev.emit('connection.update',{connection:'open'}),
+        close:statusCode=>ev.emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode}}}})};
+      sockets.push(socket);return socket;
+    },
+    qrImage:async()=>{images++;return 'mock';},
+    ...extra
+  });
+  return {instance,sockets,timers,rows,saved,lost:()=>lost(),stats:()=>({logouts,ended,images})};
+}
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+for(const code of [500,401,411]){
+  test('invalid '+code+' suspends retries across deployments and preserves credentials',async()=>{
+    const history=[];
+    const a=simulate(history);
+    await a.instance.resume();
+    a.sockets[0].close(code);
+    assert.equal(a.instance.status().status,'invalid');
+    assert.ok(a.rows.has('creds'));
+    await a.instance.connect();
+    assert.equal(a.sockets.length,1);
+    await a.instance.shutdown();
+    assert.equal(a.stats().logouts,0);
+    assert.ok(history.some(e=>e.code===code));
+    const b=simulate(history);
+    await b.instance.resume();
+    assert.equal(b.instance.status().status,'invalid');
+    assert.equal(b.sockets.length,0);
+    await b.instance.shutdown();
+  });
+}
+
+test('short opens cannot reset bounded backoff; stale callbacks and writes are ignored',async()=>{
+  const a=simulate();
+  await Promise.all([a.instance.resume(),a.instance.resume()]);
+  for(const ms of [2000,4000,8000,16000,32000,60000,60000,60000]){
+    const old=a.sockets.at(-1);
+    old.open();
+    const stable=a.timers.at(-1);
+    old.close(408);
+    const retry=a.timers.at(-1);
+    assert.equal(retry.ms,ms);
+    retry.fn();await tick();
+    stable.fn();old.close(500);old.ev.emit('creds.update',{});
+    assert.equal(a.instance.status().status,'reconnecting');
+  }
+  a.sockets.at(-1).close(503);
+  assert.equal(a.instance.status().status,'failed');
+  assert.equal(a.sockets.length,9);
+  assert.equal(a.saved.length,0);
+  assert.ok(a.timers.every(t=>t.cancelled||t.ms!==120000));
+  await a.instance.shutdown();
+});
+
+test('stable connection resets attempts, lock loss ends only the socket without logout',async()=>{
+  const a=simulate();
+  await a.instance.resume();
+  a.sockets[0].close(515);
+  const retry=a.timers.at(-1);
+  retry.fn();await tick();
+  a.sockets[1].open();a.timers.at(-1).fn();
+  assert.equal(a.instance.status().attempt,0);
+  a.lost();a.sockets[1].close(408);retry.fn();await tick();
+  assert.equal(a.instance.status().status,'failed');
+  assert.equal(a.sockets.length,2);
+  assert.deepEqual(a.stats(),{ended:1,logouts:0,images:0});
+  await a.instance.shutdown();
+});
+
+test('no socket without ownership, no QR on automatic recovery, no stale retry on shutdown',async()=>{
+  const busy=simulate([],{claim:async()=>null});
+  await busy.instance.resume();
+  await busy.instance.shutdown();busy.timers.at(-1).fn();await tick();
+  assert.equal(busy.sockets.length,0);
+  const a=simulate();
+  await a.instance.resume();
+  a.sockets[0].ev.emit('connection.update',{qr:'ignored'});
+  assert.equal(a.instance.status().status,'invalid');
+  assert.equal(a.stats().images,0);
+  await a.instance.shutdown();
+  const b=simulate();
+  b.rows.clear();
+  await b.instance.resume();
+  assert.equal(b.sockets.length,0);
+  await b.instance.shutdown();
+});
+
+test('signal log burst is counted without stacks or unrelated suppression',()=>{
+  const logs=[],counts={badMac:0,decryptFailures:0};
+  const target={info(){},warn(){},error:(...args)=>logs.push(args)};
+  protectSignalLogs(target,counts);
+  for(let i=0;i<765;i++)target.error('Session error:Error: Bad MAC','private');
+  target.error('Failed to decrypt message with any known session...');
+  target.error('Other error');
+  assert.deepEqual(counts,{badMac:765,decryptFailures:1});
+  assert.deepEqual(logs,[['Other error']]);
+});
+
+test('unreadable credentials and failed writes stop storage without replacing saved data',async()=>{
+  const {db,rows}=memoryDb();
+  rows.set('creds',{encrypted:'broken'});
+  await assert.rejects(databaseAuth(db),{invalidAuth:true});
+  assert.equal(rows.get('creds').encrypted,'broken');
+  rows.clear();
+  let failures=0;
+  const auth=await databaseAuth(db,()=>failures++);
+  db.baileysAuth.upsert=async()=>{throw new Error('offline');};
+  await assert.rejects(auth.state.keys.set({session:{test:{key:'value'}}}));
+  await assert.rejects(auth.saveCreds());
+  assert.equal(failures,1);
+  await assert.rejects(auth.close(),/offline/);
+});
+
+test('explicit recovery only reuses saved credentials, never creating a QR',async()=>{
+  const a=simulate([{status:'invalid',attempt:2}]);
+  await a.instance.resume();
+  assert.equal(a.sockets.length,0);
+  await a.instance.retrySaved();
+  assert.equal(a.sockets.length,1);
+  a.sockets[0].ev.emit('connection.update',{qr:'ignored'});
+  assert.equal(a.instance.status().status,'invalid');
+  assert.equal(a.stats().images,0);
+  assert.ok(a.rows.has('creds'));
+  await a.instance.shutdown();
+});
+
+test('replacement stops retries and deployment drains queued writes without logout',async()=>{
+  const a=simulate();
+  await a.instance.resume();
+  a.sockets[0].close(440);
+  assert.equal(a.instance.status().status,'failed');
+  assert.ok(a.timers.every(timer=>timer.cancelled));
+  await a.instance.shutdown();
+  const b=simulate();
+  await b.instance.resume();
+  b.sockets[0].open();
+  b.sockets[0].ev.emit('creds.update',{registered:true});
+  await b.instance.shutdown();
+  b.sockets[0].close(401);
+  assert.deepEqual(b.stats(),{ended:1,logouts:0,images:0});
+  assert.equal(b.saved.length,1);
+  assert.ok(b.rows.has('creds'));
+  assert.equal(b.instance.status().status,'disconnected');
+});
+
+test('maintenance blocks resume, user connect and reset before owner or auth access',async t=>{
+  const prior=process.env.BAILEYS_AUTO_RESUME;
+  t.after(()=>{if(prior===undefined)delete process.env.BAILEYS_AUTO_RESUME;else process.env.BAILEYS_AUTO_RESUME=prior;});
+  process.env.BAILEYS_AUTO_RESUME=' FALSE ';
+  let claims=0;
+  const a=simulate([],{claim:async()=>{claims++;return null;}});
+  await a.instance.resume();await a.instance.connect();
+  await assert.rejects(a.instance.disconnect(),{status:409});
+  assert.equal(claims,0);
+  assert.equal(a.instance.status().paused,true);
+  assert.ok(a.rows.has('creds'));
+  await a.instance.shutdown();
+});
+
+test('recovery is single flight and remains blocked on restart until stable',async()=>{
+  const history=[{status:'invalid',attempt:3}];
+  const a=simulate(history);
+  await a.instance.resume();
+  const actions=await Promise.allSettled(Array.from({length:12},()=>a.instance.retrySaved()));
+  assert.equal(actions.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(a.sockets.length,1);
+  a.sockets[0].open();
+  await a.instance.shutdown();
+  const b=simulate(history);
+  await b.instance.resume();
+  assert.equal(b.instance.status().status,'invalid');
+  assert.equal(b.instance.status().attempt,3);
+  await assert.rejects(b.instance.retrySaved(),{status:429});
+  assert.equal(b.sockets.length,0);
+  await b.instance.shutdown();
+});
+
+test('watchdog stops a stalled socket, blocks manual bypass and retains backoff across restart',async()=>{
+  const history=[];
+  const a=simulate(history);
+  await a.instance.resume();
+  a.timers.at(-1).fn();
+  assert.equal(a.stats().ended,1);
+  assert.equal(a.instance.status().attempt,1);
+  await a.instance.connect();
+  assert.equal(a.sockets.length,1);
+  await a.instance.shutdown();
+  const b=simulate(history);
+  await b.instance.resume();
+  assert.equal(b.sockets.length,0);
+  assert.equal(b.instance.status().attempt,1);
+  assert.ok(b.timers.some(t=>t.ms<=2000&&!t.cancelled));
+  await b.instance.shutdown();
+});
+
+test('a deployment during the last retry cannot refill the retry budget',async()=>{
+  const a=simulate([{status:'reconnecting',attempt:8,retryAt:null}]);
+  await a.instance.resume();
+  assert.equal(a.sockets.length,0);
+  assert.equal(a.instance.status().status,'failed');
+  await assert.rejects(a.instance.connect(),{status:429});
+  await a.instance.shutdown();
+});
+
+test('a hung version query expires; its late response cannot create a socket',async()=>{
+  let finish;
+  const a=simulate([],{latest:()=>new Promise(resolve=>{finish=resolve;})});
+  const pending=a.instance.resume();
+  await tick();
+  a.timers[0].fn();
+  await pending;
+  finish({version:[2,3000,1]});await tick();
+  assert.equal(a.sockets.length,0);
+  assert.equal(a.instance.status().attempt,1);
+  await a.instance.shutdown();
+});
+
+test('journal write failure fails closed without recursive retries',async()=>{
+  let records=0;
+  const a=simulate([],{claim:async()=>({history:[],record:async()=>{records++;throw Error('db');},release:async()=>{}})});
+  await a.instance.resume();
+  assert.equal(a.instance.status().status,'failed');
+  assert.equal(a.sockets.length,0);
+  assert.equal(records,1);
+  await a.instance.shutdown();
+});
+
+test('shutdown waits for socket end, final credentials and key writes before releasing ownership',async()=>{
+  const steps=[];
+  const ev=new EventEmitter();
+  let finish;
+  const a=simulate([],{
+    claim:async()=>({history:[],record:async()=>{},release:async()=>steps.push('release')}),
+    makeSocket:()=>({ev,end:async()=>{ev.emit('creds.update',{registered:true});steps.push('end');}}),
+    loadAuth:async()=>({state:{creds:{me:{id:'test'}}},
+      saveCreds:async()=>steps.push('creds'),
+      close:async()=>{await new Promise(resolve=>{finish=resolve;});steps.push('flush');}})
+  });
+  await a.instance.resume();
+  const pending=a.instance.shutdown();
+  await tick();
+  assert.deepEqual(steps,['creds','end']);
+  finish();await pending;
+  assert.deepEqual(steps,['creds','end','flush','release']);
+});
+
+test('a session switch during typing stops delivery before sendMessage',async()=>{
+  const calls=[];
+  await assert.rejects(sendWithTyping({
+    sendPresenceUpdate:async()=>{},sendMessage:async()=>calls.push('sent')
+  },'68999999999','synthetic',{wait:async()=>{},beforeSend:async()=>{throw Error('lost');}}),{uncertain:false});
+  assert.deepEqual(calls,[]);
+});
+
+test('outbound queue stays serial and spaces sends after reconnect',async()=>{
+  let now=10000;
+  const times=[];
+  const a=simulate([],{
+    clock:()=>now,sleep:async ms=>{now+=ms;},
+    deliver:async(socket,number,text,{beforeSend})=>{await beforeSend();times.push(now);return {sid:'synthetic'};}
+  });
+  await a.instance.resume();
+  a.sockets[0].open();
+  await a.instance.send('68999999999','test');
+  a.sockets[0].close(408);
+  a.timers.at(-1).fn();await tick();
+  a.sockets[1].open();
+  await Promise.all(Array.from({length:3},()=>a.instance.send('68999999999','test')));
+  assert.deepEqual(times,[10000,13000,16000,19000]);
+  await a.instance.shutdown();
+});
+
+test('WhatsApp HTTP guards reject expired, inactive, cross-origin and insufficient role sessions',async t=>{
+  const {default:express}=await import('express');
+  const {registerAuth,adminGuard}=await import('./auth.js');
+  const app=express();
+  let session;
+  const db={session:{findUnique:async()=>session}};
+  app.use(express.json());
+  registerAuth(app,db);
+  registerBaileys(app,adminGuard(db,['ROOT','ADMIN']),adminGuard(db));
+  const retry=baileys.retrySaved;
+  let called=0;
+  baileys.retrySaved=async()=>{called++;return {status:'connecting'};};
+  const server=app.listen(0,'127.0.0.1');
+  t.after(()=>{baileys.retrySaved=retry;server.closeAllConnections();server.close();});
+  await new Promise(resolve=>server.once('listening',resolve));
+  const call=async(path,method='POST',origin)=> (await fetch(
+    'http://127.0.0.1:'+server.address().port+'/api/admin/whatsapp/baileys'+path,
+    {method,headers:{Cookie:'bogea_session=synthetic',...(origin?{Origin:origin}:{})}}
+  )).status;
+  assert.equal(await call('','GET'),401);
+  session={user:{active:true,role:'ROOT'},expiresAt:new Date(0)};
+  assert.equal(await call('/retry-saved'),401);
+  session.expiresAt=new Date(Date.now()+60000);
+  session.user.active=false;
+  assert.equal(await call('/retry-saved'),401);
+  session.user.active=true;
+  assert.equal(await call('/retry-saved','POST','https://untrusted.invalid'),403);
+  session.user.role='CLIENT';
+  assert.equal(await call('','GET'),403);
+  assert.equal(await call('/connect'),403);
+  assert.equal(await call('/pairing'),403);
+  session.user.role='MANAGER';
+  assert.equal(await call('/retry-saved'),403);
+  assert.equal(await call('/message'),403);
+  assert.equal(await call('','DELETE'),403);
+  assert.equal(called,0);
+  session.user.role='ADMIN';
+  assert.equal(await call('/retry-saved'),200);
+  assert.equal(called,1);
 });
