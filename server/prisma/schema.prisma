@@ -46,6 +46,8 @@ model Professional {
 }
 model Booking {
   id Int @id @default(autoincrement())
+  groupId String? @map("group_id")
+  @@index([groupId])
   protocol String? @unique
   clientName String @map("client_name")
   whatsapp String

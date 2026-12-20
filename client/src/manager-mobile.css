@@ -197,3 +197,39 @@
   background: #d5e9e1;
   border-color: #81ae9f;
 }
+
+.manual-appointment-dialog {
+  width: min(520px, calc(100% - 24px));
+  max-width: none;
+  max-height: 90dvh;
+  box-sizing: border-box;
+  margin: auto;
+  padding: clamp(14px, 4vw, 24px);
+  border: 0;
+  border-radius: 18px;
+  color: #28394a;
+  background: white;
+  box-shadow: 0 16px 60px #16293e38;
+  overscroll-behavior: contain;
+}
+.manual-appointment-dialog::backdrop {background: #14223280}
+body:has(.manual-appointment-dialog[open]) {overflow: hidden}
+.manual-appointment-dialog > header,
+.manual-appointment-dialog > footer {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.manual-appointment-dialog > header {margin-bottom:18px}
+.manual-appointment-dialog > header h2 {margin:4px 0;font:600 clamp(19px,5vw,24px)/1.25 var(--sans);outline:none}
+.manual-appointment-dialog > header button {display:grid;place-items:center;width:36px;height:36px;border:0;border-radius:50%;background:#edf2f6;color:inherit}
+.manual-appointment-dialog > footer {margin-top:18px;padding-top:14px;border-top:1px solid #dee5eb}
+.manual-appointment-dialog > footer button {padding:10px 14px}
+.manual-appointment-dialog .booking-calendar {margin:0;padding:12px;max-width:100%}
+.manual-appointment-dialog .booking-calendar header {flex-wrap:wrap;gap:8px}
+.manual-appointment-dialog .booking-month-grid button {min-width:0}
+.manual-dialog-fields,.manual-dialog-fields label:not(.check-label) {display:grid;gap:10px;min-width:0}
+.manual-dialog-fields {gap:16px}
+.manual-dialog-fields :is(select,input:not([type=checkbox])) {min-width:0;width:100%;padding:12px;border:1px solid #ccd6df;border-radius:9px;background:white;color:inherit;font:inherit}
+.manual-dialog-fields .check-label {display:flex;align-items:center;gap:10px}
+.manual-dialog-fields input[type=checkbox] {width:18px;height:18px}
+.manual-dialog-slots {display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin-top:14px}
+.manual-dialog-slots button {display:grid;gap:5px;background:white;border:1px solid #ced9e1;border-radius:10px;padding:13px 6px;color:inherit}
+.manual-dialog-slots button:is(:hover,:focus-visible) {background:#f5efe3;border-color:#a17b40}
+.manual-dialog-slots small {color:#54677a}

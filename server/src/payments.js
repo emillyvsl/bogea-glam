@@ -1,6 +1,6 @@
 import {paymentUrls} from './config.js';
 import { prisma } from './db.js';
-import { locked, fail, bookingContext, availablePlan, dateString } from './salon.js';
+import { bookingGroup, groupTotals, locked, fail, bookingContext, availablePlan, dateString } from './salon.js';
 import {queueGoogleCalendar} from './google-calendar.js';
 import { queueConfirmation,scheduleNotificationDispatch } from './notifications.js';
 export const paymentsConfigured = () => !!process.env.INFINITEPAY_HANDLE && !!process.env.INFINITEPAY_API_KEY;
@@ -30,7 +30,10 @@ export async function checkout(bookingId, user, retry = false) {
     if (!booking || booking.customerId !== user.id) fail('Reserva não encontrada.',404);
     if(booking.isTest)fail('Agendamentos de teste não permitem cobranças.',409);
     if (booking.status !== 'Aguardando pagamento' || !booking.expiresAt || booking.expiresAt <= new Date()) fail('A reserva não está mais aguardando pagamento.',409);
-    const amount = Math.round(Number(booking.deposit) * 100);
+    const rows=await bookingGroup(tx,booking);
+    bookingId=rows[0].id;
+    if(rows.some(b=>b.status!=='Aguardando pagamento'||b.paid))fail('Consulte a reserva principal para pagar.',409);
+    const amount = Math.round(groupTotals(rows).deposit * 100);
     if (amount < 100) fail('O sinal mínimo para pagamento online é R$ 1,00.');
     const existing = await tx.payment.findFirst({ where: { bookingId }, orderBy: { createdAt:'desc' } });
     if(existing?.checkoutUrl && existing.status==='Pendente')return existing;
@@ -69,25 +72,28 @@ export async function verifyPayment(input, user = null) {
     if (current.transactionId === transaction && current.status !== 'Pendente') return { confirmed: current.status === 'Aprovado', status: current.status, reason: current.reason,protocol:current.booking.protocol };
     const duplicate = await tx.payment.findUnique({ where: { transactionId: transaction } });
     if (duplicate) fail('Essa transação já foi utilizada.',409);
-    const booking = current.booking;
+    const rows=await bookingGroup(tx,current.booking);
     let reason = '';
-    if (current.transactionId && current.transactionId !== transaction) fail('A cobrança já possui outra transação. Solicite análise ao salão.',409);
-    if (checked.amount !== current.amount || !Number.isFinite(checked.paid_amount) || checked.paid_amount < current.amount) reason = 'Valor divergente.';
-    else if (booking.status !== 'Aguardando pagamento' || !booking.expiresAt || booking.expiresAt <= new Date()) reason = 'Reserva vencida, cancelada ou alterada.';
-    else {
-      try {
-        const ctx = await bookingContext(tx,dateString(booking.bookingDate),booking.professionalId,booking.serviceIds);
-        const plan = availablePlan(ctx,dateString(booking.bookingDate),booking.startMinute,booking.id);
-        if (!plan || plan.end !== booking.endMinute || plan.segments.length !== booking.segments.length || plan.segments.some((s,i) => s.start !== booking.segments[i].start || s.end !== booking.segments[i].end)) reason = 'Expediente ou disponibilidade alterados.';
-      } catch { reason = 'Profissional ou serviços indisponíveis.'; }
+    for(const booking of rows) {
+      if (current.transactionId && current.transactionId !== transaction) fail('A cobrança já possui outra transação. Solicite análise ao salão.',409);
+      if (checked.amount !== current.amount || !Number.isFinite(checked.paid_amount) || checked.paid_amount < current.amount) reason = 'Valor divergente.';
+      else if (booking.status !== 'Aguardando pagamento' || !booking.expiresAt || booking.expiresAt <= new Date()) reason = 'Reserva vencida, cancelada ou alterada.';
+      else {
+        try {
+          const ctx = await bookingContext(tx,dateString(booking.bookingDate),booking.professionalId,booking.serviceIds);
+          const plan = availablePlan(ctx,dateString(booking.bookingDate),booking.startMinute,booking.id);
+          if (!plan || plan.end !== booking.endMinute || plan.segments.length !== booking.segments.length || plan.segments.some((s,i) => s.start !== booking.segments[i].start || s.end !== booking.segments[i].end)) reason = 'Expediente ou disponibilidade alterados.';
+        } catch { reason = 'Profissional ou serviços indisponíveis.'; }
+      }
+      if(reason)break;
     }
     await tx.payment.update({ where: { id: order }, data: { transactionId: transaction, status: reason ? 'Em análise' : 'Aprovado', reason: reason || null } });
-    if (!reason) {
+    if (!reason) for(const booking of rows) {
       const confirmed = await tx.booking.update({ where: { id: booking.id }, data: { status: 'Confirmado', paid: true, expiresAt: null } });
       await queueConfirmation(tx,confirmed);
       await queueGoogleCalendar(tx,confirmed);
     }
-    return { confirmed: !reason, status: reason ? 'Em análise' : 'Confirmado', reason,protocol:reason?null:(await tx.booking.findUnique({where:{id:booking.id},select:{protocol:true}})).protocol };
+    return { confirmed: !reason, status: reason ? 'Em análise' : 'Confirmado', reason,protocol:reason?null:(await tx.booking.findUnique({where:{id:rows[0].id},select:{protocol:true}})).protocol };
   });
   if(result.confirmed)scheduleNotificationDispatch();
   return result;

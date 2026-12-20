@@ -1167,7 +1167,7 @@
 .manager-shell .booking-history .history-result{margin:0 0 16px}
 .manager-shell .booking-history .history-pagination{margin-top:22px}
 @media(max-width:760px){.manager-shell .manager-content .booking-history{padding:18px 16px}.manager-shell .booking-history .history-heading{margin-bottom:20px}.manager-shell .booking-history .history-filters{gap:12px}}
-.services-shell .service-list-step .service-addons{margin:28px 0;padding:22px;background:#fffaf3;border:1px solid #ded0b9;border-radius:8px}.service-addons h3{font:600 18px var(--sans);color:#54442e;margin:0 0 10px}.service-addons>p{font-size:12px;line-height:1.7;color:#80725e}.service-addons label{display:flex;align-items:center;gap:12px;padding:13px 0;border-top:1px solid #eee3d2;font-size:13px;color:#54442e}.service-addons label span{display:grid;gap:5px}.service-addons label small{font-size:11px;color:#897a63}.service-addons input{width:18px;height:18px;accent-color:#7a3b2e}
+.services-shell :is(.service-list-step,.schedule-panel) .service-addons{margin:28px 0;padding:22px;background:#fffaf3;border:1px solid #ded0b9;border-radius:8px}.service-addons h3{font:600 18px var(--sans);color:#54442e;margin:0 0 10px}.service-addons>p{font-size:12px;line-height:1.7;color:#80725e}.service-addons label{display:flex;align-items:center;gap:12px;padding:13px 0;border-top:1px solid #eee3d2;font-size:13px;color:#54442e}.service-addons label span{display:grid;gap:5px}.service-addons label small{font-size:11px;color:#897a63}.service-addons input{width:18px;height:18px;accent-color:#7a3b2e}
 
 /* Cards de serviços sem imagens. */
 .services-shell .service-list-step .service-card{display:flex;flex-direction:column;padding:0;gap:0}
@@ -1215,4 +1215,32 @@
     object-position:center 60%;
     transform:scale(1.24);
   }
+}
+
+.booking-group{display:grid;gap:12px;grid-column:1/-1;margin:16px auto;padding:16px;border:1px solid #bd976c66;border-radius:16px;background:#bd976c0c;width:100%;max-width:760px;text-align:left;font-size:.94rem}
+.booking-group .group-line,.booking-group .group-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.booking-group .group-line{border-bottom:1px solid #bd976c44;padding-bottom:10px;overflow-wrap:anywhere}
+.booking-group .group-actions button{flex:1 1 210px;white-space:normal;height:auto;padding:12px}
+.booking-group .back-button{margin:0 0 0 8px}
+
+.booking-group .extra-service-select{flex:1 1 210px;min-width:0;max-width:100%;align-self:stretch;min-height:46px;padding:10px 14px;border:1px solid #bd976c;border-radius:14px;background:#fffaf4;color:#503622;font:inherit;cursor:pointer}
+.booking-group .extra-service-select:focus-visible{outline:2px solid #996f40;outline-offset:3px}
+
+.schedule-panel .time-selection{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:16px 0;padding:16px;border-radius:16px;background:#edf7ef;color:#24583a;border:1px solid #aacdb7;text-align:left;scroll-margin-top:90px}
+.time-selection>div{flex:1 1 190px;line-height:1.55}
+.time-selection .back-button{margin:0;color:inherit;text-decoration:underline;text-underline-offset:3px}
+
+.service-editor .service-team{grid-column:1/-1;display:grid;gap:10px;min-width:0;padding:16px;border:1px solid #bd976c66;border-radius:14px}
+.service-team legend{font-weight:600;padding:0 6px}
+.service-team p{margin:0;font-size:.9rem;line-height:1.5}
+.service-team [role=status]{padding:10px;background:#fff4dd;color:#734614;border-radius:8px}
+.service-team .check-label{padding:8px 0;cursor:pointer}
+.manual-booking > .booking-group,
+.schedule-stage-content > .booking-group,
+.details-panel form > .booking-group {
+  max-width: none;
+  min-width: 0;
+  box-sizing: border-box;
+  margin-inline: 0;
+  grid-template-columns: minmax(0, 1fr);
 }

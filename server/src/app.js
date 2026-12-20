@@ -9,7 +9,8 @@ import { prisma } from './db.js';
 import { registerAuth, requireAdmin, requireRoot, requireBookingUser, isRoot, isManagement, requireUser, requireStaff } from './auth.js';
 import { hashPassword } from './password.js';
 import { validDate, minutesToTime } from './scheduling.js';
-import { getSalon, validateHours, locked, fail, asDate, cleanText, phone, bookingContext, availablePlan, createBooking, presentBooking, dateString } from './salon.js';
+import {assignService} from './service-team.js';
+import { bookingGroup, groupTotals, getSalon, validateHours, locked, fail, asDate, cleanText, phone, bookingContext, availablePlan, createBooking, presentBooking, dateString } from './salon.js';
 import { checkout, verifyPayment, paymentsConfigured,webhookEnabled,reconcileInterruptedCheckouts } from './payments.js';
 import { queueConfirmation, queueCancellation, processNotifications, notificationsConfigured,whatsappProvider,scheduleNotificationDispatch } from './notifications.js';
 import {metaConfigured,sendMetaTemplate,metaTestMessage} from './meta-whatsapp.js';
@@ -102,7 +103,7 @@ app.post('/api/bookings', requireBookingUser, async (req,res) => {
 });
 app.post('/api/bookings/manual', requireAdmin, async (req,res) => {
   const b = await createBooking({...req.body,depositReceived:isRoot(req.user)&&req.body.depositReceived===true},req.user,true);
-  await queueConfirmation(prisma,b);
+
   scheduleNotificationDispatch();
   res.status(201).json({ bookingId: b.id });
 });
@@ -115,8 +116,11 @@ async function reservationSnapshot(id,user) {
   await reconcileInterruptedCheckouts();
   const b=await prisma.booking.findUnique({where:{id},include:{professional:true,payments:{orderBy:{createdAt:'desc'},take:1}}});
   if(!b||(b.customerId!==user.id&&!isManagement(user)))fail('Reserva não encontrada.',404);
+  const rows=await bookingGroup(prisma,b);
+  if(rows[0].id!==id)return reservationSnapshot(rows[0].id,user);
+  const totals=groupTotals(rows);
   const payment=b.payments[0];
-  return {booking:presentBooking(b),payment:payment?{status:payment.status,reason:payment.reason,checkoutUrl:payment.checkoutUrl}:null,serverNow:new Date().toISOString()};
+  return {booking:{...presentBooking(b),total_price:totals.totalPrice,deposit:totals.deposit,surcharge:rows.reduce((sum,row)=>sum+Number(row.surcharge),0),items:rows.map(row=>presentBooking(row))},payment:payment?{status:payment.status,reason:payment.reason,checkoutUrl:payment.checkoutUrl}:null,serverNow:new Date().toISOString()};
 }
 app.get('/api/bookings/pending',requireBookingUser,async(req,res)=>{
   const latest=await prisma.booking.findFirst({where:{customerId:req.user.id,status:'Aguardando pagamento',expiresAt:{gt:new Date()}},orderBy:{createdAt:'desc'}});
@@ -133,11 +137,24 @@ app.post('/api/bookings/:id/cancel',requireBookingUser,async(req,res)=>{
    if(!booking||booking.customerId!==req.user.id)fail('Reserva não encontrada.',404);
    if(booking.status==='Cancelado')return;
    if(booking.status!=='Aguardando pagamento'||booking.paid)fail('Esta reserva já não pode ser cancelada nesta tela. Entre em contato com o salão.',409);
-   if(await tx.payment.count({where:{bookingId:id,status:{in:['Aprovado','Em análise']}}}))fail('Há um pagamento registrado. Entre em contato com o salão.',409);
-   const cancelled=await tx.booking.update({where:{id},data:{status:'Cancelado',expiresAt:null}});
-   await queueCancellation(tx,cancelled);
+   const rows=await bookingGroup(tx,booking);
+   if(await tx.payment.count({where:{bookingId:{in:rows.map(row=>row.id)},status:{in:['Aprovado','Em análise']}}}))fail('Há um pagamento registrado. Entre em contato com o salão.',409);
+   for(const row of rows){
+     const cancelled=await tx.booking.update({where:{id:row.id},data:{status:'Cancelado',expiresAt:null}});
+     await queueCancellation(tx,cancelled);
+   }
  });res.json({ok:true,status:'Cancelado'});scheduleNotificationDispatch();
 });
+async function otherGroupSlots(db,booking,date){
+  if(!booking.groupId)return [];
+  return db.booking.findMany({
+    where:{groupId:booking.groupId,id:{not:booking.id},bookingDate:asDate(date),status:{notIn:['Cancelado','Expirado','Não compareceu']}},
+    select:{startMinute:true,endMinute:true}
+  });
+}
+function conflictsWithGroup(rows,start,end){
+  return rows.some(row=>start<row.endMinute&&end>row.startMinute);
+}
 app.get('/api/bookings/:id/reschedule',requireAdmin,async(req,res)=>{
   const id=Number(req.params.id),date=req.query.date;
   if(!Number.isSafeInteger(id)||id<1||!validDate(date))fail('Informe agendamento e data válidos.');
@@ -147,12 +164,13 @@ app.get('/api/bookings/:id/reschedule',requireAdmin,async(req,res)=>{
   const requested=requestedServiceDurations(req);
   const serviceDurations=requested===undefined ? booking.serviceDurations : requested;
   const ctx=await bookingContext(prisma,date,booking.professionalId,booking.serviceIds,null,true,serviceDurations);
+  const groupSlots=await otherGroupSlots(prisma,booking,date);
   const slots=[],sameDate=date===dateString(booking.bookingDate);
   const starts=candidateStarts(ctx,date);
   if(sameDate&&!starts.includes(booking.startMinute))starts.push(booking.startMinute);
   for(const start of starts.sort((a,b)=>a-b)){
     const plan=availablePlan(ctx,date,start,booking.id,new Date(),sameDate&&start===booking.startMinute);
-    if(plan)slots.push({start,label:minutesToTime(start),endLabel:minutesToTime(plan.end),totalPrice:Math.round((Number(booking.totalPrice)-Number(booking.surcharge)+plan.surcharge)*100)/100,surcharge:plan.surcharge});
+    if(plan&&!conflictsWithGroup(groupSlots,start,plan.end))slots.push({start,label:minutesToTime(start),endLabel:minutesToTime(plan.end),totalPrice:Math.round((Number(booking.totalPrice)-Number(booking.surcharge)+plan.surcharge)*100)/100,surcharge:plan.surcharge});
   }
   res.json({slots,services:ctx.catalogServices.map(({id,name,duration})=>({id,name,duration})),serviceDurations});
 });
@@ -168,6 +186,7 @@ app.patch('/api/bookings/:id/reschedule',requireAdmin,async(req,res)=>{
     const sameStart=date===dateString(booking.bookingDate)&&startMinute===booking.startMinute;
     const plan=availablePlan(ctx,date,startMinute,booking.id,new Date(),sameStart);
     if(!plan)fail('Este horário não está mais disponível. Escolha outro.',409);
+    if(conflictsWithGroup(await otherGroupSlots(tx,booking,date),startMinute,plan.end))fail('Este horário coincide com outro atendimento da reserva.',409);
     const totalPrice=Math.round((Number(booking.totalPrice)-Number(booking.surcharge)+plan.surcharge)*100)/100;
     if(!Number.isFinite(expectedTotalPrice)||Math.round(expectedTotalPrice*100)!==Math.round(totalPrice*100))fail('O valor do horário mudou. Atualize a consulta.',409);
     const durationChanged=booking.serviceIds.some(id=>booking.serviceDurations[id]!==serviceDurations[id]);
@@ -199,17 +218,23 @@ app.patch('/api/bookings/:id/status', requireStaff, async (req,res) => {
     if (!transitions[b.status]?.includes(req.body.status)) fail('Alteração de status não permitida.',409);
     const reason=typeof req.body.cancellationReason==='string'?req.body.cancellationReason.trim():'';
     if(req.body.status==='Cancelado'&&(!reason||reason.length>1000))fail('Informe o motivo do cancelamento com até 1.000 caracteres.');
-    if (b.status === 'Aguardando pagamento' && req.body.status === 'Confirmado') {
-      if (!b.expiresAt || b.expiresAt <= new Date()) fail('A reserva expirou.',409);
-      const ctx = await bookingContext(tx,dateString(b.bookingDate),b.professionalId,b.serviceIds,null,true);
-      const plan = availablePlan(ctx,dateString(b.bookingDate),b.startMinute,b.id);
-      if (!plan || plan.end !== b.endMinute) fail('A disponibilidade mudou. Não foi possível confirmar.',409);
+    const rows=b.status==='Aguardando pagamento'?await bookingGroup(tx,b):[b];
+    let updatedBooking;
+    for(const row of rows){
+      const b=row;
+      if (b.status === 'Aguardando pagamento' && req.body.status === 'Confirmado') {
+        if (!b.expiresAt || b.expiresAt <= new Date()) fail('A reserva expirou.',409);
+        const ctx = await bookingContext(tx,dateString(b.bookingDate),b.professionalId,b.serviceIds,null,true);
+        const plan = availablePlan(ctx,dateString(b.bookingDate),b.startMinute,b.id);
+        if (!plan || plan.end !== b.endMinute) fail('A disponibilidade mudou. Não foi possível confirmar.',409);
+      }
+      const result = await tx.booking.update({ where: { id:b.id }, data: { status: req.body.status, ...(req.body.status==='Cancelado'?{cancellationReason:reason}:{}), paid: b.paid || (isRoot(req.user) && req.body.depositReceived === true), ...(req.body.status === 'Confirmado' ? { expiresAt: null } : {}) } });
+      if (result.status === 'Confirmado') await queueConfirmation(tx,result);
+      await queueGoogleCalendar(tx,result);
+      if (result.status === 'Cancelado') await queueCancellation(tx,result);
+      if(result.id===id)updatedBooking=result;
     }
-    const result = await tx.booking.update({ where: { id }, data: { status: req.body.status, ...(req.body.status==='Cancelado'?{cancellationReason:reason}:{}), paid: b.paid || (isRoot(req.user) && req.body.depositReceived === true), ...(req.body.status === 'Confirmado' ? { expiresAt: null } : {}) } });
-    if (result.status === 'Confirmado') await queueConfirmation(tx,result);
-    await queueGoogleCalendar(tx,result);
-    if (result.status === 'Cancelado') await queueCancellation(tx,result);
-    return result;
+    return updatedBooking;
   });
   res.json({ ok: true, status: updated.status, cancellationReason:updated.cancellationReason||null });
   if(['Confirmado','Cancelado'].includes(updated.status))scheduleNotificationDispatch();
@@ -221,8 +246,11 @@ app.patch('/api/bookings/:id/deposit',requireRoot,async(req,res)=>{
     if(!booking)fail('Atendimento não encontrado.',404);
     if(booking.isTest)fail('Agendamentos de teste não registram recebimentos.',409);
     if(booking.status!=='Confirmado')fail('Registre o sinal de um atendimento confirmado.',409);
-    const updated=await tx.booking.update({where:{id},data:{paid:true}});
-    await queueConfirmation(tx,updated);
+    for(const row of await bookingGroup(tx,booking)){
+      if(row.paid||row.status==='Cancelado'||row.status==='Expirado')continue;
+      const updated=await tx.booking.update({where:{id:row.id},data:{paid:true}});
+      await queueConfirmation(tx,updated);
+    }
   });
   res.json({ok:true});scheduleNotificationDispatch();
 });
@@ -263,7 +291,9 @@ app.post('/api/admin/services', requireAdmin, async (req,res) => {
     try{validateServiceHours(req.body.hours,(await getSalon(tx)).hours);}catch(error){fail(error.message);}
     // Empty rules inherit the salon; avoid Prisma's ambiguous JSON null input.
     if(req.body.hours!==undefined)data.hours=req.body.hours||{};
-    return id ? tx.service.update({ where: { id }, data }) : tx.service.create({ data });
+    const service=await (id ? tx.service.update({ where: { id }, data }) : tx.service.create({ data }));
+    await assignService(tx,service.id,req.body.professionalChanges,isRoot(req.user));
+    return service;
   }));
 });
 app.delete('/api/admin/services/:id',requireAdmin,async(req,res)=>{

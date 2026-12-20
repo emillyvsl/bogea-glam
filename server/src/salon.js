@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {validateBirthDate} from './birthdays.js';
 import {queueGoogleCalendar} from './google-calendar.js';
 import {queueConfirmation} from './notifications.js';
@@ -56,9 +57,18 @@ export function availablePlan(ctx, date, start, excludeId = null, now = new Date
   if (!plan || (!allowOverlap && ctx.bookings.some(b => dateString(b.bookingDate) === date && b.id !== excludeId && start < b.endMinute && plan.end > b.startMinute)) || ctx.blocks.some(b => dateString(b.date) <= date && dateString(b.endDate) >= date && start < b.end && plan.end > b.start)) return null;
   return plan;
 }
-export async function createBooking(body, user, manual = false) {
+export async function bookingGroup(db,b) {
+  return b.groupId ? db.booking.findMany({where:{groupId:b.groupId},orderBy:{id:'asc'},include:{professional:true}}) : [b];
+}
+export function groupTotals(rows) {
+  const cents=rows.reduce((sum,b)=>sum+Math.round(Number(b.totalPrice)*100),0);
+  return {totalPrice:cents/100,deposit:rows.length===1?Number(rows[0].deposit):Math.round(cents*.3)/100};
+}
+export async function createBooking(body, user, manual = false, transaction = locked) {
   if(!manual&&(body.termsAccepted!==true||body.termsVersion!=='2026-11-08'))fail('Leia e aceite a versão atual dos Termos de Uso para reservar.');
-  const { date, professionalId, serviceIds, startMinute } = body;
+  const items=body.items===undefined?[body]:body.items;
+  if(!Array.isArray(items)||!items.length||items.length>30||items.some(i=>!i||typeof i!=='object'))fail('Informe de 1 a 30 atendimentos.');
+  const groupId=items.length>1?randomUUID():null;
   const clientName = cleanText(body.clientName,120), whatsapp = phone(body.whatsapp);
   if(manual&&body.internalNotes!=null&&(typeof body.internalNotes!=='string'||body.internalNotes.trim().length>2000))fail('A observa\u00e7\u00e3o deve ter at\u00e9 2.000 caracteres.');
   const internalNotes=manual?cleanText(body.internalNotes,2000)||null:null;
@@ -68,28 +78,40 @@ export async function createBooking(body, user, manual = false) {
   if(clientEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail))fail(manual?'Informe um e-mail válido ou deixe o campo vazio.':'Informe um e-mail válido para reservar.');
   if (clientName.length < 2 || !/^\d{10,13}$/.test(whatsapp)) fail('Informe nome e WhatsApp com DDD.');
   if (!manual && user.role === 'EMPLOYEE') fail('Funcionários não criam reservas.',403);
-  return locked(async tx => {
-    const ctx = await bookingContext(tx,date,professionalId,serviceIds,null,manual,body.serviceDurations);
-    const plan = availablePlan(ctx,date,startMinute,null,new Date(),manual);
-    if (!plan) fail('Este horário não está disponível. Atualize a consulta.',409);
-    if(body.expectedTotalPrice!==undefined&&(!Number.isFinite(body.expectedTotalPrice)||Math.round(body.expectedTotalPrice*100)!==Math.round(plan.totalPrice*100)))fail('O valor deste horário mudou. Atualize os horários antes de confirmar.',409);
-    const booking=await tx.booking.create({ data: {
-      clientName, whatsapp, internalNotes, birthDate, birthdayConsent:body.birthdayConsent===true, clientEmail:clientEmail||null, termsAcceptedAt:manual?null:new Date(),termsVersion:manual?null:'2026-11-08', customerId: manual ? null : user.id, professionalId, serviceIds,
-      ...(manual && body.serviceDurations !== undefined ? {serviceDurations:body.serviceDurations} : {}),
-      serviceNames: ctx.services.map(s => s.name), bookingDate: ctx.bookingDate,
-      startMinute, endMinute: plan.end, segments: plan.segments, totalMinutes: ctx.duration,
-      totalPrice: plan.totalPrice, surcharge:plan.surcharge, deposit: plan.deposit,
-      status: manual ? 'Confirmado' : 'Aguardando pagamento', expiresAt: manual ? null : new Date(Date.now() + 600000),
-      whatsappConsent: body.whatsappConsent === true, paid: manual && body.depositReceived === true
-    } });
-    if(manual){await queueConfirmation(tx,booking);await queueGoogleCalendar(tx,booking);}
-    return booking;
+  return transaction(async tx => {
+    const expiresAt=manual?null:new Date(Date.now()+600000);
+    const rows=[];
+    let cents=0;
+    for(const item of items){
+      const {date,professionalId,serviceIds,startMinute}=item;
+      const ctx = await bookingContext(tx,date,professionalId,serviceIds,null,manual,item.serviceDurations);
+      const plan = availablePlan(ctx,date,startMinute,null,new Date(),manual);
+      if (!plan) fail('Este horário não está disponível. Atualize a consulta.',409);
+      if(item.expectedTotalPrice!==undefined&&(!Number.isFinite(item.expectedTotalPrice)||Math.round(item.expectedTotalPrice*100)!==Math.round(plan.totalPrice*100)))fail('O valor deste horário mudou. Atualize os horários antes de confirmar.',409);
+      if(rows.some(b=>dateString(b.bookingDate)===date&&startMinute<b.endMinute&&plan.end>b.startMinute))fail('Este horário coincide com outro atendimento da reserva. Escolha outro horário.',409);
+      // Allocate rounding differences so the individual deposits sum to the checkout amount.
+      const previous=Math.round(cents*.3);
+      cents+=Math.round(plan.totalPrice*100);
+      const booking=await tx.booking.create({ data: {
+        clientName, whatsapp, internalNotes, birthDate, birthdayConsent:body.birthdayConsent===true, clientEmail:clientEmail||null, termsAcceptedAt:manual?null:new Date(),termsVersion:manual?null:'2026-11-08', customerId: manual ? null : user.id, professionalId, serviceIds,
+        ...(manual && item.serviceDurations !== undefined ? {serviceDurations:item.serviceDurations} : {}),
+        serviceNames: ctx.services.map(s => s.name), bookingDate: ctx.bookingDate,
+        startMinute, endMinute: plan.end, segments: plan.segments, totalMinutes: ctx.duration,
+        totalPrice: plan.totalPrice, surcharge:plan.surcharge, groupId, deposit:(Math.round(cents*.3)-previous)/100,
+        status: manual ? 'Confirmado' : 'Aguardando pagamento', expiresAt,
+        whatsappConsent: body.whatsappConsent === true, paid: manual && body.depositReceived === true
+      } });
+      if(manual){await queueConfirmation(tx,booking);await queueGoogleCalendar(tx,booking);}
+      rows.push(booking);
+    }
+    return {...rows[0],...groupTotals(rows)};
   });
 }
 export function presentBooking(b, employee = false) {
   const status = b.status === 'Aguardando pagamento' && (!b.expiresAt || b.expiresAt <= new Date()) ? 'Expirado' : b.status;
   const result = { id: b.id, protocol:b.protocol, created_at:b.createdAt?.toISOString(), client_name: b.clientName, client_email:b.clientEmail, birth_date:b.birthDate?dateString(b.birthDate):null, whatsapp: b.whatsapp, booking_date: dateString(b.bookingDate), professional_id: b.professionalId, professional_name: b.professional?.name, services: b.serviceNames, start: minutesToTime(b.startMinute), end: minutesToTime(b.endMinute), start_minute: b.startMinute, end_minute: b.endMinute, segments: b.segments, status, expires_at: b.expiresAt, whatsapp_consent: b.whatsappConsent };
   result.cancellation_reason=b.cancellationReason||null;
+  result.group_id=b.groupId;
   result.is_test=b.isTest===true;
   return employee ? result : { ...result, total_price: Number(b.totalPrice), surcharge:Number(b.surcharge||0), deposit: Number(b.deposit), paid: b.paid };
 }
