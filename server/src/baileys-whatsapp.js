@@ -15,6 +15,7 @@ import {protectSignalLogs,signalCounts} from './signal-log-privacy.js';
 protectSignalLogs();
 
 const MAX_RETRIES=8;
+const BAD_SESSION_LIMIT=3;
 const MANUAL_INTERVAL=60000;
 const CONNECT_DEADLINE=45000;
 const paused=()=>String(process.env.BAILEYS_AUTO_RESUME??'true').trim().toLowerCase()!=='true';
@@ -184,8 +185,13 @@ export function createBaileys({
         const reason=Number.isInteger(raw)&&raw>=100&&raw<=999?raw:null;
         const name=DisconnectReason[reason]||'Conexão fechada sem código';
         const waiting=status==='qr';
+        // Reuse the persisted retry count. A short-lived open must not replenish it.
+        const retryBadSession=reason===500&&!recoveryRequired&&store.state.creds.me?.id&&
+          (status==='connected'||status==='reconnecting')&&attempt<BAD_SESSION_LIMIT;
         stopSocket();
-        if(recoveryRequired||[401,500,411].includes(reason)){
+        if(retryBadSession){
+          temporary('badSession: nova tentativa com a sessão salva',reason);
+        }else if(recoveryRequired||[401,500,411].includes(reason)){
           status='invalid';error=ATTENTION;record(name,reason);
         }else if(reason===440||reason===403){
           status='failed';error=reason===440?'Conexão substituída. Verifique outras instâncias.':'Conexão recusada pelo WhatsApp.';

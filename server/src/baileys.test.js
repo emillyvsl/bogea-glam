@@ -198,11 +198,64 @@ function simulate(history=[],extra={}){
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
+test('badSession after open recovers saved credentials and resets only after stability',async()=>{
+  const a=simulate();
+  await a.instance.resume();
+  a.sockets[0].open();
+  a.sockets[0].close(500);
+  assert.equal(a.instance.status().history[0].code,500);
+  assert.equal(a.timers.at(-1).ms,2000);
+  a.timers.at(-1).fn();await tick();
+  a.sockets[1].open();
+  assert.equal(a.instance.status().attempt,1);
+  assert.equal(a.timers.at(-1).ms,120000);
+  a.timers.at(-1).fn();
+  assert.equal(a.instance.status().attempt,0);
+  assert.equal(a.instance.status().status,'connected');
+  await a.instance.shutdown();
+  assert.equal(a.stats().images,0);
+  assert.equal(a.stats().logouts,0);
+});
+
+test('repeated badSession is bounded across restarts and short opens',async()=>{
+  const history=[];
+  const a=simulate(history);
+  await a.instance.resume();
+  a.sockets[0].open();
+  a.sockets[0].close(500);
+  const pending=a.timers.at(-1);
+  await a.instance.shutdown();
+  pending.fn();await tick();
+  assert.equal(a.sockets.length,1);
+  const b=simulate(history);
+  await b.instance.resume();
+  assert.equal(b.instance.status().attempt,1);
+  assert.equal(b.sockets.length,0);
+  for(const ms of [4000,8000,null]){
+    b.timers.at(-1).fn();await tick();
+    if(ms!==4000)b.sockets.at(-1).open();
+    b.sockets.at(-1).close(500);
+    if(ms)assert.equal(b.timers.at(-1).ms,ms);
+  }
+  assert.equal(b.instance.status().status,'invalid');
+  assert.equal(b.instance.status().retryAt,null);
+  assert.equal(b.sockets.length,3);
+  assert.ok(b.rows.has('creds'));
+  await b.instance.retrySaved();
+  b.sockets.at(-1).open();
+  b.sockets.at(-1).close(500);
+  assert.equal(b.instance.status().status,'invalid');
+  await b.instance.shutdown();
+  assert.equal(b.stats().logouts,0);
+  assert.equal(b.stats().images,0);
+});
+
 for(const code of [500,401,411]){
   test('invalid '+code+' suspends retries across deployments and preserves credentials',async()=>{
     const history=[];
     const a=simulate(history);
     await a.instance.resume();
+    if(code!==500)a.sockets[0].open();
     a.sockets[0].close(code);
     assert.equal(a.instance.status().status,'invalid');
     assert.ok(a.rows.has('creds'));
