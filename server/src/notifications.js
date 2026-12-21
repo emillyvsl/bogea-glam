@@ -84,7 +84,7 @@ async function dispatchNotifications({includeReminders=true,db=prisma,sendBailey
         else{
           const body=['followup-selagem','followup-mechas'].includes(entry.kind)
             ?retouchText(entry.booking,entry.kind.slice('followup-'.length)):entry.body;
-          const result=await sendBaileys(entry.phone,body);
+          const result=await sendBaileys(entry.phone,body,'notification:'+entry.id);
           data={status:result.status,sid:result.sid,error:null,body};
           processed++;
         }
@@ -101,7 +101,7 @@ async function dispatchNotifications({includeReminders=true,db=prisma,sendBailey
     if(!cancellation&&(startAt<=new Date()||(entry.kind==='reminder-24h-client'&&Date.now()>startAt.getTime()-2*3600000))){await db.notification.update({where:{id:entry.id},data:{status:'Cancelada',error:'Prazo do aviso encerrado.'}});continue;}
     try {
       if(whatsappProvider()==='baileys'){
-        const result=await sendBaileys(entry.phone,bookingWhatsAppText(entry.booking,entry.kind));
+        const result=await sendBaileys(entry.phone,bookingWhatsAppText(entry.booking,entry.kind),'notification:'+entry.id);
         await db.notification.update({where:{id:entry.id},data:{status:result.status,sid:result.sid,error:null}});
         processed++;continue;
       }

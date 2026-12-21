@@ -18,7 +18,7 @@ import {metaConfigured,sendMetaTemplate,metaTestMessage} from './meta-whatsapp.j
 import {confirmationPreview} from './confirmation-template.js';
 import { registerUploads } from './uploads.js';
 import {validateServiceHours,candidateStarts} from './service-hours.js';
-import {registerBaileys,baileys} from './baileys-whatsapp.js';
+import {registerBaileys,baileys,operationKey} from './baileys-whatsapp.js';
 
 export const app = express();
 app.use(cors({ origin: frontendOrigin(), credentials: true }));
@@ -399,7 +399,7 @@ registerPaymentEvents(app,requireRoot);
 app.post('/api/admin/notifications/run', requireRoot, async (_req,res) => res.json(await processNotifications()));
 app.post('/api/admin/notifications/test',requireRoot,async(req,res)=>{
   if(whatsappProvider()==='baileys'){
-    const result=await baileys.send(req.body.phone,'Bogéa Glam: teste de conexão do WhatsApp.');
+    const result=await baileys.send(req.body.phone,'Bogéa Glam: teste de conexão do WhatsApp.','test:'+operationKey(req));
     return res.json({...result,message:'Mensagem aceita pelo Baileys. Confira o recebimento no destino.'});
   }
   const result=await sendMetaTemplate(metaTestMessage(req.body.phone));

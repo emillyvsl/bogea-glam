@@ -1,3 +1,4 @@
+import {installShutdown} from './shutdown.js';
 import {completeAppointments} from './automatic-completion.js';
 import {processBirthdays} from './birthdays.js';
 import {processGoogleCalendar} from './google-calendar-worker.js';
@@ -21,6 +22,8 @@ prisma.$connect().then(async () => {
   async function drain(){
     if(draining)return;
     draining=true;
+    for(const handle of [paymentTimer,googleTimer,emailTimer,birthdayTimer,completionTimer])clearInterval(handle);
+    setTimeout(()=>{console.error('Prazo de encerramento da API excedido.');process.exit(1);},25000).unref();
     const stopped=new Promise(resolve=>http.close(resolve));
     http.closeIdleConnections?.();
     try{
@@ -29,15 +32,14 @@ prisma.$connect().then(async () => {
       process.exit(0);
     }catch{console.error('Falha ao encerrar a API.');process.exit(1);}
   }
-  process.once('SIGTERM',drain);
-  process.once('SIGINT',drain);
-}).catch(error => { console.error('Banco indisponível:',error.message); process.exit(1); });
+  installShutdown(drain);
+}).catch(error => { console.error('Banco indisponível durante a inicialização.'); process.exit(1); });
 if (notificationsConfigured() || process.env.REMINDERS_ENABLED === 'true') {
   let running = false;
   const timer = setInterval(async () => {
-    if (running) return;
+    if (draining||running) return;
     running = true;
-    try { await processNotifications({includeReminders:process.env.REMINDERS_ENABLED==='true'}); } catch (error) { console.error('Falha no processador de notificações:',error.message); } finally { running = false; }
+    try { await processNotifications({includeReminders:process.env.REMINDERS_ENABLED==='true'}); } catch (error) { console.error('Falha no processador de notificações.'); } finally { running = false; }
   }, 60000);
   timer.unref();
 }

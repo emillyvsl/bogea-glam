@@ -16,7 +16,7 @@ export function decryptAuth(value){
   const decipher=createDecipheriv('aes-256-gcm',key(),iv);decipher.setAuthTag(tag);
   return JSON.parse(Buffer.concat([decipher.update(content),decipher.final()]).toString('utf8'),BufferJSON.reviver);
 }
-export async function databaseAuth(db,onFailure=()=>{},fence=async()=>{}){
+export async function databaseAuth(db,onFailure=()=>{},fence=async()=>{},onPersisted=()=>{}){
   const read=async id=>{const row=await db.baileysAuth.findUnique({where:{id}});if(!row)return null;
     try{return decryptAuth(row.encrypted);}
     catch{const error=Object.assign(new Error('Não foi possível ler a sessão salva.'),{invalidAuth:true});onFailure(error);throw error;}};
@@ -26,9 +26,18 @@ export async function databaseAuth(db,onFailure=()=>{},fence=async()=>{}){
   }
   const creds=saved||initAuthCreds();
   let writes=Promise.resolve(),closed=false,failure;
+  async function retryWrite(work){
+    for(let n=0;;n++){
+      try{return await work();}
+      catch(error){
+        if(n>=2||!['P1001','P1002','P1008','P1017','P2024','P2034'].includes(error.code))throw error;
+        await new Promise(resolve=>setTimeout(resolve,250*2**n));
+      }
+    }
+  }
   const enqueue=work=>{
     if(closed)return Promise.reject(new Error('Sessão encerrada.'));
-    const result=writes.then(()=>{if(failure)throw failure;return work();});
+    const result=writes.then(()=>{if(failure)throw failure;return retryWrite(work).then(()=>onPersisted());});
     writes=result.catch(err=>{if(!failure){failure=err;onFailure(err);}});
     return result;
   };
@@ -36,26 +45,40 @@ export async function databaseAuth(db,onFailure=()=>{},fence=async()=>{}){
     saved:!!saved,
     state:{creds,keys:{
       async get(type,ids){
+        if(closed)throw new Error('Sessão encerrada.');
         await writes;
         if(failure)throw failure;
         const entries=await Promise.all(ids.map(async id=>{let value=await read(`${type}:${id}`);if(type==='app-state-sync-key'&&value)value=proto.Message.AppStateSyncKeyData.fromObject(value);return [id,value];}));
         return Object.fromEntries(entries);
       },
-      set(data){return enqueue(()=>db.$transaction(async tx=>{
-        for(const [type,entries] of Object.entries(data))for(const [id,value] of Object.entries(entries)){
-          const where={id:`${type}:${id}`};
-          if(value==null)await tx.baileysAuth.deleteMany({where});
-          else {const encrypted=encryptAuth(value);const row=await tx.baileysAuth.upsert({where,create:{...where,encrypted},update:{encrypted}});if(row.encrypted!==encrypted)throw new Error("Falha ao persistir chaves.");}
+      set(data){
+        // Snapshot caller-owned buffers before waiting on the previous transaction.
+        const changes=[];
+        for(const [type,entries] of Object.entries(data)){
+          for(const [id,value] of Object.entries(entries)){
+            if(value!==undefined)changes.push([{id:`${type}:${id}`},value===null?null:encryptAuth(value)]);
+          }
         }
-        await fence(tx);
-      }));}
+        return enqueue(()=>db.$transaction(async tx=>{
+          for(const [where,encrypted] of changes){
+            if(encrypted===null)await tx.baileysAuth.deleteMany({where});
+            else{
+              const row=await tx.baileysAuth.upsert({where,create:{...where,encrypted},update:{encrypted}});
+              if(row.encrypted!==encrypted)throw new Error('Falha ao persistir chaves.');
+            }
+          }
+          await fence(tx);
+        }));
+      }
     }},
-    saveCreds:()=>enqueue(()=>db.$transaction(async tx=>{
+    saveCreds:()=>{
       const encrypted=encryptAuth(creds);
-      const row=await tx.baileysAuth.upsert({where:{id:'creds'},create:{id:'creds',encrypted},update:{encrypted}});
-      if(row.encrypted!==encrypted)throw new Error('Falha ao persistir credenciais.');
-      await fence(tx);
-    })),
+      return enqueue(()=>db.$transaction(async tx=>{
+        const row=await tx.baileysAuth.upsert({where:{id:'creds'},create:{id:'creds',encrypted},update:{encrypted}});
+        if(row.encrypted!==encrypted)throw new Error('Falha ao persistir credenciais.');
+        await fence(tx);
+      }));
+    },
     async close(){closed=true;await writes;if(failure)throw failure;}
   };
 }
