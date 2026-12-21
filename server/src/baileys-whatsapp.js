@@ -6,6 +6,7 @@ import makeWASocket, {
   fetchLatestWaWebVersion,
 } from '@whiskeysockets/baileys';
 import {monitorSignal} from './baileys-health.js';
+import {retryCache} from './baileys-retries.js';
 import QRCode from 'qrcode';
 import {prisma} from './db.js';
 import {baileysConfigured,databaseAuth} from './baileys-auth.js';
@@ -34,6 +35,7 @@ export function createBaileys({
   let generation=0,shutdown=false,closing=null,history=[],journal=Promise.resolve();
   let sends=Promise.resolve(),pairing=null,cleanup=Promise.resolve(),lastPairAt=0,lastSend=null;
   const monitor=monitorSignal(counts,clock);
+  const retryCounters=retryCache(clock);
   const sha=/^[a-f0-9]{7,64}$/i.test(process.env.RAILWAY_GIT_COMMIT_SHA||'')?process.env.RAILWAY_GIT_COMMIT_SHA:null;
   let activeListeners=0,badSessions=0;
   let baseline={...counts},metricsTimer=null;
@@ -47,7 +49,7 @@ export function createBaileys({
   const outgoing=new Map();
   function remember(message){
     if(!message?.key?.id||!message.message)return;
-    outgoing.set(message.key.id,{message:message.message,time:Date.now()});
+    outgoing.set(message.key.id,{message:message.message,remoteJid:message.key.remoteJid,time:Date.now()});
     for(const [id,item] of outgoing)if(Date.now()-item.time>3600000||outgoing.size>100)outgoing.delete(id);
   }
   const snapshot=()=>({...telemetry(),signalWindow:monitor.sample(),phase:shutdown||closing?'stopping':status==='qr'?'authentication_required':status==='invalid'?'session_invalid':status,configured:baileysConfigured(),status,qr,code,error,lastSend,attempt,retryAt,
@@ -351,9 +353,15 @@ export function createBaileys({
       await owner.verify?.();
       if(!active())return;
       socket=makeSocket({auth:store.state,version:waWeb.version,logger:monitor.logger(active),
+        msgRetryCounterCache:retryCounters,
         browser:Browsers.ubuntu('Chrome'),markOnlineOnConnect:false,syncFullHistory:false,
         shouldSyncHistoryMessage:()=>false,connectTimeoutMs:20000,defaultQueryTimeoutMs:20000,
-        getMessage:async key=>{if(!active())return;const item=outgoing.get(key.id);return item&&Date.now()-item.time<=3600000?item.message:undefined;}
+        getMessage:async key=>{
+          if(!active()||key.fromMe===false)return;
+          const item=outgoing.get(key.id);
+          if(!item||item.remoteJid!==key.remoteJid||Date.now()-item.time>3600000)return;
+          return item.message;
+        }
       });
       socketId=epoch;
       attach(socket,store,manual,epoch);
@@ -428,7 +436,7 @@ export function createBaileys({
         });
         recoveryRequired=false;lastManualAt=null;badSessions=0;
         status='disconnected';error=null;attempt=0;
-        outgoing.clear();lastSend=null;
+        outgoing.clear();retryCounters.flushAll();lastSend=null;
         record('Desconexão manual autorizada');
       }else{
         clearInterval(metricsTimer);

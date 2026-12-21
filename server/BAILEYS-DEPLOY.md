@@ -1,5 +1,46 @@
 # Baileys no Railway
 
+## Terceira etapa — portão de homologação da 7.2.4
+
+**PENDENTE. Publicação bloqueada.** Esta seção prevalece sobre os planos anteriores. Os 114 testes locais e a integração PostgreSQL isolada passaram. Ainda faltam migração real, entrega nos dois sentidos, estabilidade de 48 a 72 horas e retorno controlado. A branch test/baileys-upgrade fica em .baileys-upgrade. A baseline fix/baileys-sessoes permanece em .baileys-work, SHA 0b7e4e4f5900c7a122e27efd3d87d2ae7a8bd48d. Não conectar as duas versões ao mesmo tempo.
+
+### Preparar o laboratório
+
+1. Providenciar conta WhatsApp, dispositivo e destinatário autorizados exclusivamente para homologação. Usar dois worktrees com instalações próprias e um PostgreSQL local exclusivo. Criar o banco baileys_homologacao e restringir acesso ao operador. Não copiar dados, arquivos .env, chaves ou sessões do cliente. Não configurar integrações de cobrança, calendário ou e-mail reais.
+2. Conferir cada SHA, versão de Node, npm e dependência instalada. Em cada server, instalar pelo lock, gerar o cliente Prisma e executar a regressão. Conferir o destino antes de aplicar migrações existentes ao banco descartável. Não há alteração de schema nesta etapa. Manter a tabela de operações introduzida antes da atualização.
+3. Configurar DATABASE_URL local com host 127.0.0.1 e caminho /baileys_homologacao sem parâmetros. Usar WHATSAPP_PROVIDER=baileys, BAILEYS_AUTH_ENCRYPTION_KEY exclusiva e estável, APP_ORIGIN de homologação, BAILEYS_AUTO_RESUME=true e os controles já existentes de digitação e lembretes. Guardar a chave em cofre separado. Não registrar a URL. BAILEYS_SOAK_HOURS é exclusiva do monitor local e aceita inteiros de 48 a 72. Nenhuma variável nova obrigatória no Railway.
+
+### Passagem real entre versões
+
+1. Iniciar somente a rc14 em homologação. Vincular a conta de teste pelo painel, confirmar recebimento e resposta com um destinatário autorizado e aguardar gravações. Registrar horário, contagens e recibos, sem dados pessoais. Testar contato por telefone e verificar a resolução PN/LID. Distinguir recibo do servidor, entrega e leitura quando habilitada.
+2. Encerrar pelo supervisor com SIGTERM e aguardar o fim do processo. Em Windows, usar SIGINT no console quando SIGTERM não for suportado e documentar a diferença. Nunca usar a remoção de vínculo. Em PostgreSQL local verificar que a consulta abaixo retorna zero. Não iniciar outra versão enquanto houver dono.
+
+    SELECT count(*) FROM pg_locks
+    WHERE locktype='advisory' AND classid=5241 AND objid=7001 AND objsubid=2 AND granted;
+
+3. Fazer backup consistente do banco de homologação com acesso restrito, criptografia em repouso e chave separada. Validar o inventário do backup sem imprimir conteúdo. Marcar horário e SHA. Não iniciar outro socket sobre cópia ou restaurar estado antigo para voltar de versão.
+4. Iniciar somente a 7.2.4 no mesmo banco e com a mesma chave de teste. Se solicitar QR, interromper o ensaio, preservar o estado e registrar falha de migração. Confirmar posse única, conexão, gravação, entrada no dispositivo, saída e recibos. Testar uma mensagem offline e comparar a fila antes e depois. Reiniciar ordenadamente e repetir. Simular queda breve da rede no laboratório e confirmar retomada sem pareamento ou duplicação.
+5. Com a versão nova parada e a trava livre, iniciar a rc14 uma vez sobre o estado **atualizado** do laboratório. Conferir restauração, envio, recebimento, confirmação, persistência, nova inicialização e retomada. Não remover registros de message-secret. Se a versão antiga falhar, interromper sem logout. Mesmo se passar, avaliar os riscos de segurança da rc14 antes de cogitar retorno. Parar a rc14, confirmar liberação e reabrir a 7.2.4 para o período contínuo.
+
+### Monitor local e ensaio contínuo
+
+No servidor isolado da 7.2.4, com as variáveis de laboratório já configuradas, usar este comando PowerShell **em vez do start normal**, sem outro worker.
+
+    $env:BAILEYS_SOAK_HOURS='72'
+    node --import ./scripts/baileys-soak.js ./src/index.js
+
+O preload usa o mesmo singleton do backend. Não cria socket ou tráfego de teste por conta própria. Valida o nome do banco e o host local, mas o operador ainda precisa garantir que não há túnel para produção. O teste automatizado cobriu o bloqueio de outro banco e a inicialização do monitor sem API. A amostragem prolongada não foi executada.
+
+Coletar as linhas [baileys-soak] e os resumos [baileys] em armazenamento privado. Cada minuto o monitor registra CPU do processo em percentual de um núcleo, RSS, atraso máximo do event loop, tamanho do banco, fila, operações incertas e indicadores de conexão. Usar interval nos resumos para erros por janela, envelopes, IDs únicos e retries. Não interpretar redução dos antigos logs de Bad MAC como prova de resolução. A biblioteca passou a emitir erros estruturados. Um gap invalida a cobertura daquele período. samplingEnded informa o fim da amostragem, sem desligar a API nem aprovar o ensaio. Se o processo reiniciar, registrar a interrupção e reiniciar o período de observação contínua.
+
+Seguir a coleta detalhada abaixo. Usar pelo menos 48 horas, preferencialmente 72. Programar poucos testes manuais autorizados no início, após os incidentes controlados e a cada 12 horas. Registrar sequência de controle, direção, intervenção, duplicação, confirmação e leitura disponível. Não enviar tráfego para manter a conexão. Incluir ao menos duas passagens pelo horário do incidente em Rio Branco. Não aprovar com tempestades, duplicidade, perda de estado, intervenção imprevista, indisponibilidade sem recuperação, crescimento inexplicado ou rollback sem validação.
+
+### Publicação e reversão condicionais
+
+Somente após aceite e autorização, usar uma réplica sempre ativa com conexão PostgreSQL direta, sem pool por transação, healthcheck /api/health independente, Node suportado e testado, sobreposição zero e drenagem de 120 s. Confirmar SHA e versão efetivos. Aplicar o fluxo pausado descrito abaixo e observar os logs por 72 horas. Não publicar serviços paralelos apontando à mesma sessão.
+
+**PENDENTE de prova de retorno.** A ação segura em regressão é interromper novas tentativas com BAILEYS_AUTO_RESUME=false na imagem compatível, drenar, verificar a trava e manter o banco no estado mais recente. Priorizar uma correção na linha 7.2.4 ou uma imagem pausada já validada. Não reverter automaticamente para a rc14, restaurar um snapshot antigo de chaves, excluir tabelas ou reenviar resultados incertos. O risco inclui regressão de segurança, perda de contadores, registros não compreendidos e mensagens pendentes. Um retorno à rc14 exige o ensaio bidirecional aprovado, avaliação de segurança e autorização específica.
+
 Consulte o [relatório de diagnóstico e validação](BAILEYS-DIAGNOSTICO.md) antes da publicação. A segunda etapa requer 48 a 72 horas de homologação exclusiva.
 
 ## Homologação da segunda etapa

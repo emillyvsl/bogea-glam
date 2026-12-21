@@ -44,6 +44,21 @@ export async function databaseAuth(db,onFailure=()=>{},fence=async()=>{},onPersi
   return {
     saved:!!saved,
     state:{creds,keys:{
+      async *listIds(type){
+        const prefix=type+':';
+        let after;
+        do{
+          await writes;
+          if(failure)throw failure;
+          if(closed)throw new Error('Sessão encerrada.');
+          const rows=await db.baileysAuth.findMany({
+            where:{id:{startsWith:prefix,...(after?{gt:after}:{})}},
+            orderBy:{id:'asc'},select:{id:true},take:256
+          });
+          for(const row of rows)yield row.id.slice(prefix.length);
+          after=rows.length===256?rows.at(-1).id:null;
+        }while(after);
+      },
       async get(type,ids){
         if(closed)throw new Error('Sessão encerrada.');
         await writes;

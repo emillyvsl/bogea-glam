@@ -25,12 +25,12 @@ export function monitorSignal(counts,now=Date.now){
     return lastActivity!==null&&now()-lastActivity<120000&&lastWrite!==null?'healthy':'unknown';
   }
   function logger(active){
-    // rc14 ILogger. Inspect only the event name and required metadata.
+    // 7.2.4 ILogger. Only aggregate known events, never forward raw context.
     return {
       level:'debug',child(){return this;},trace(){},
       debug(ctx,msg){
         if(!active())return;
-        if(msg==='reached retry limit with new retry manager, clearing'||msg==='reached retry limit, clearing')window.limits++;
+        if(msg==='reached retry limit with new retry manager'||msg==='reached retry limit')window.limits++;
         if(msg==='sending receipt for messages'){
           const type=ctx?.attrs?.type;
           if(type==='hist_sync')window.historyReceipts++;
@@ -42,6 +42,9 @@ export function monitorSignal(counts,now=Date.now){
       error(ctx,msg){
         if(!active()||msg!=='failed to decrypt message')return;
         window.envelopes++;
+        // libsignal 7 reports one structured failure, not the old console burst.
+        counts.decryptFailures++;
+        if(/BadMac|Bad MAC|authentication failed/i.test(ctx?.err?.message??''))counts.badMac++;
         const id=ctx?.key?.id;
         if(typeof id==='string'&&id.length>0&&id.length<=256&&affected.size<limit)affected.add(id);
       }

@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@prisma/client": "6.12.0",
-    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "@whiskeysockets/baileys": "7.2.4",
     "bogea-glam": "file:..",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

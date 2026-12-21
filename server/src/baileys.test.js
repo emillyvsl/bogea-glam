@@ -1,6 +1,6 @@
 import {installShutdown} from './shutdown.js';
 import {monitorSignal} from './baileys-health.js';
-import {MessageRetryManager,DEFAULT_CONNECTION_CONFIG} from '@whiskeysockets/baileys';
+import makeWASocket,{MessageRetryManager,DEFAULT_CONNECTION_CONFIG,DisconnectReason} from '@whiskeysockets/baileys';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
@@ -104,6 +104,8 @@ test('outgoing retry cache and delivery receipts work without consuming incoming
     await instance.send('68999999999','Teste de saída');
     assert.deepEqual(await options.getMessage({id:'outbound-id'}),{conversation:'Teste de saída'});
     assert.equal(await options.getMessage({id:'incoming-id'}),undefined);
+    assert.equal(await options.getMessage({id:'outbound-id',remoteJid:'another@lid'}),undefined);
+    assert.equal(await options.getMessage({id:'outbound-id',fromMe:false}),undefined);
     events.emit('messages.update',[{key:{id:'other-id',fromMe:true},update:{status:3}}]);
     assert.equal(instance.status().lastSend.status,'accepted');
     events.emit('messages.update',[{key:{id:'outbound-id',fromMe:true},update:{status:2}}]);
@@ -204,7 +206,22 @@ function simulate(history=[],extra={}){
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
-test('rc14 retry manager clears exhausted count on failure, permitting another cycle',()=>{
+test('7.2.4 constructs and closes the actual offline socket with the application store',async()=>{
+  process.env.BAILEYS_AUTH_ENCRYPTION_KEY='ab'.repeat(32);
+  const {db}=memoryDb();
+  const store=await databaseAuth(db);
+  const logger=monitorSignal({badMac:0,decryptFailures:0}).logger(()=>true);
+  const socket=makeWASocket({autoConnect:false,reconnect:false,logger,auth:store.state});
+  try{
+    assert.equal(socket.ws.isOpen,false);
+    for(const method of ['sendMessage','onWhatsApp','sendPresenceUpdate','end'])assert.equal(typeof socket[method],'function');
+    assert.equal(DisconnectReason.connectionClosed,428);
+    assert.equal(DisconnectReason.badSession,500);
+    assert.equal(DisconnectReason.restartRequired,515);
+  }finally{await socket.end();await store.close();}
+});
+
+test('7.2.4 retains the exhausted count in the rc14 regression scenario',()=>{
   const limit=DEFAULT_CONNECTION_CONFIG.maxMsgRetryCount;
   assert.equal(limit,5);
   assert.equal(DEFAULT_CONNECTION_CONFIG.retryRequestDelayMs,250);
@@ -212,7 +229,8 @@ test('rc14 retry manager clears exhausted count on failure, permitting another c
   for(let i=0;i<limit;i++)manager.incrementRetryCount('synthetic');
   assert.equal(manager.hasExceededMaxRetries('synthetic'),true);
   manager.markRetryFailed('synthetic');
-  assert.equal(manager.hasExceededMaxRetries('synthetic'),false);
+  assert.equal(manager.hasExceededMaxRetries('synthetic'),true);
+  assert.deepEqual(manager.tryIncrement('synthetic'),{proceed:false,count:limit});
   manager.clear();
 });
 
@@ -230,7 +248,7 @@ test('health distinguishes unique IDs, retries, receiver activity, persistence a
     logger.info({msgAttrs:{id:'private'}},'sent retry receipt');
   }
   assert.equal(monitor.health(true,true),'degraded');
-  counts.badMac+=5648;counts.decryptFailures+=143;
+  counts.badMac+=5648;counts.decryptFailures+=140; // three structured errors already recorded
   now=60000;
   const frame=monitor.rotate();
   assert.equal(frame.uniqueAffected,1);
@@ -265,6 +283,7 @@ test('repeated history notifications remain disabled, stale logger cannot count 
   events[0].emit('connection.update',{connection:'close',lastDisconnect:{error:{output:{statusCode:428}}}});
   a.timers.at(-1).fn();await tick();
   assert.equal(options.length,2);
+  assert.equal(options[0].msgRetryCounterCache,options[1].msgRetryCounterCache);
   options[0].logger.error({key:{id:'old'}},'failed to decrypt message');
   assert.equal(a.instance.status().signalWindow.envelopes,0);
   await a.instance.shutdown();
