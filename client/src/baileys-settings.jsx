@@ -33,7 +33,7 @@ export default function BaileysSettings({root=false}){
     {root&&data.status==='invalid'&&<button type="button" className="outline-button" disabled={busy||coolingDown||!ready} onClick={()=>action(async()=>{
       if(await confirmAction('Testar a sessão salva?','Use após conferir a configuração. O sistema tentará recuperar o vínculo sem apagar os dados nem gerar um QR Code.','Testar sessão'))await send('/admin/whatsapp/baileys/retry-saved',{});
     })}>Testar sessão salva</button>}
-    {data.retryAt&&<p role="status">Tentativa {data.attempt} de 8 prevista para {new Date(data.retryAt).toLocaleTimeString('pt-BR',{timeZone:'America/Rio_Branco'})} (Rio Branco).</p>}
+    {data.retryAt&&<p role="status">Tentativa {data.attempt} prevista para {new Date(data.retryAt).toLocaleTimeString('pt-BR',{timeZone:'America/Rio_Branco'})} (Rio Branco).</p>}
     {root&&data.history?.length>0&&<details className="baileys-checklist">
       <summary>Histórico da conexão · horário de Rio Branco</summary>
       <p>Desde o início desta instância, {data.signal?.badMac||0} erros Bad MAC e {data.signal?.decryptFailures||0} falhas de leitura de mensagens.</p>
