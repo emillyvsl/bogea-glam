@@ -1,5 +1,22 @@
 # Diagnóstico do WhatsApp em 21/12/2026
 
+## Leitura dos logs da branch 7.2.4
+
+Filtrar por [baileys] e correlacionar at em UTC, sha, instance e socketId. O primeiro diagnóstico por etapa e código aparece como event=diagnostic. diagnostic.summary contabiliza as repetições adicionais. A janela é de até um minuto, com fechamento periódico enquanto a instância detém a trava. Antes da criação do socket, usar a etapa e a tentativa para identificar a falha. UNKNOWN indica que a biblioteca não entregou um código reconhecido. Nunca registrar a exceção bruta para preencher esse campo.
+
+| Campo ou etapa | Interpretação e próxima verificação |
+|---|---|
+| config.initial_lid_sync_disabled | A 7.2.4 detectou que todos os tipos de histórico foram recusados. Pode perder mapeamentos iniciais LID/PN. Conferir lid.mapping e lid.own_session em homologação. O aviso não prova a causa das quedas. |
+| interval.decryptByCause | Contagens por janela. BAD_MAC indica falha de autenticação da mensagem, NO_SESSION ausência de sessão compatível, MISSING_PRE_KEY falta de pré-chave, DUPLICATE_MESSAGE mensagem já processada, INVALID_SESSION registro ilegível. Comparar com uniqueAffected, retries e limits. |
+| keepalive.failed, keepalive.closed, connection.stream, frame.decode | Correlacionar com lastClose.code do WhatsApp e lastClose.transportCode, por exemplo ECONNRESET ou ETIMEDOUT. Não concluir que o vínculo foi perdido apenas pela queda do transporte. |
+| auth.lookup, auth.load, auth.decode | Verificar disponibilidade do banco, configuração da chave e integridade do estado salvo. Não substituir credenciais. |
+| auth.credentials, auth.signal_keys | O sufixo .retry indica nova tentativa de gravação. P1001 indica banco inacessível, P2024 espera pelo pool e P2034 conflito de escrita ou deadlock. |
+| lock.verify, lock.heartbeat_timeout, lock.connection_closed, lock.write_fence | Conferir a conexão dedicada e a posse antes de retomar. |
+| send.lookup, presence.composing, presence.paused, send.preflight | Falhas de preparação. Uma indisponibilidade da presença não bloqueia por si só o envio. |
+| send.outcome_unknown, send.submitted_persistence | O primeiro indica resultado incerto após a tentativa e o segundo indica submissão com falha ao registrar. Conferir antes de repetir. |
+
+Validação adicional com 118 testes aprovados e integração em PostgreSQL local descartável. A rajada sintética de 10.000 falhas mais um Bad MAC ficou agregada sem imprimir identificadores ou uma linha por falha. O logger não habilita histórico ou modifica o comportamento da recuperação.
+
 ## Terceira etapa — atualização isolada para 7.2.4
 
 **Decisão atual — PENDENTE de homologação real. Não publicar.** Os resultados abaixo substituem a avaliação preliminar da segunda etapa. Preservamos os dois relatórios anteriores como histórico.

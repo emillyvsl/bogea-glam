@@ -6,6 +6,7 @@ import makeWASocket, {
   fetchLatestWaWebVersion,
 } from '@whiskeysockets/baileys';
 import {monitorSignal} from './baileys-health.js';
+import {classify,diagnosticLog} from './baileys-diagnostics.js';
 import {retryCache} from './baileys-retries.js';
 import QRCode from 'qrcode';
 import {prisma} from './db.js';
@@ -34,7 +35,9 @@ export function createBaileys({
   let status='disconnected',error=null,attempt=0,qr=null,code=null,retryAt=null;
   let generation=0,shutdown=false,closing=null,history=[],journal=Promise.resolve();
   let sends=Promise.resolve(),pairing=null,cleanup=Promise.resolve(),lastPairAt=0,lastSend=null;
-  const monitor=monitorSignal(counts,clock);
+  const diagnostics=diagnosticLog(()=>({instance,sha,socketId,status,attempt,held:!!owner}),clock);
+  const {report}=diagnostics;
+  const monitor=monitorSignal(counts,clock,report);
   const retryCounters=retryCache(clock);
   const sha=/^[a-f0-9]{7,64}$/i.test(process.env.RAILWAY_GIT_COMMIT_SHA||'')?process.env.RAILWAY_GIT_COMMIT_SHA:null;
   let activeListeners=0,badSessions=0;
@@ -74,10 +77,10 @@ export function createBaileys({
     console.info('[baileys]',JSON.stringify(event));
     if(target&&!brokenJournal)journal=journal.then(async()=>{
       if(owner===target&&!brokenJournal)await target.record(event);
-    }).catch(()=>{
+    }).catch(err=>{
       if(owner!==target||brokenJournal)return;
       brokenJournal=true;
-      console.error('[baileys] Histórico indisponível. Verifique o PostgreSQL.');
+      report('postgres.journal',err);
       if(!['invalid','failed'].includes(status)&&!shutdown&&!closing){
         const token=ownerToken;
         lost(token);
@@ -151,7 +154,10 @@ export function createBaileys({
   async function takeOwnership(){
     if(owner)return true;
     const token=ownerToken={};
-    const acquired=await claim(()=>lost(token));
+    const acquired=await claim((stage,err)=>{
+      if(token===ownerToken)report(stage||'lock.lost',err);
+      lost(token);
+    });
     if(!acquired)return false;
     if(token!==ownerToken){await acquired.release();return false;}
     owner=acquired;
@@ -177,12 +183,13 @@ export function createBaileys({
       status='failed';error='Reconexão suspensa. Verifique o histórico e tente manualmente.';
     }
     metricsTimer=setInterval(()=>{
+      diagnostics.flush();
       if(db.notification)db.notification.count({where:{status:'Na fila'}}).then(count=>{
         if(pending!==count||receiptErrors){
           console.info('[baileys]',JSON.stringify({at:new Date(),instance,pending:count,receiptErrors}));
           receiptErrors=0;pending=count;
         }
-      }).catch(()=>{pending=null;});
+      }).catch(err=>{pending=null;report('postgres.queue_count',err);});
       if(socket?.ws?.isOpen===false&&status==='connected'){
         lastClose={at:new Date(),reason:'Transporte fechado',code:428};
         downSince??=Date.now();
@@ -213,8 +220,8 @@ export function createBaileys({
         const state=['failed',null,'server_ack','delivered','read','read'][update.status];
         if(!state)continue;
         if(db.$executeRaw){
-          const task=receipt(db,key.id,state).catch(()=>{
-            if(++receiptErrors===1)console.warn('[baileys] Falha ao registrar recibo.');
+          const task=receipt(db,key.id,state).catch(err=>{
+            receiptErrors++;report('postgres.delivery_receipt',err);
           }).finally(()=>receipts.delete(task));
           receipts.add(task);
         }
@@ -240,10 +247,11 @@ export function createBaileys({
         return;
       }
       if(update.connection==='close'){
-        const raw=update.lastDisconnect?.error?.output?.statusCode;
+        const cause=update.lastDisconnect?.error;
+        const raw=cause?.output?.statusCode;
         const reason=Number.isInteger(raw)&&raw>=100&&raw<=999?raw:null;
         const name=reason===408?'connectionLost/timedOut':DisconnectReason[reason]||'Conexão fechada sem código';
-        lastClose={at:new Date(),reason:name,code:reason,activeMs:status==='connected'&&lastOpen?Date.now()-lastOpen:0};
+        lastClose={at:new Date(),reason:name,code:reason,transportCode:classify(cause).code,activeMs:status==='connected'&&lastOpen?Date.now()-lastOpen:0};
         downSince??=Date.now();
         const waiting=status==='qr';
         // Reuse the persisted retry count. A short-lived open must not replenish it.
@@ -296,9 +304,11 @@ export function createBaileys({
     clearTimers();
     const active=()=>epoch===generation&&!closing&&!shutdown;
     const acquiredBefore=!!owner;
+    let stage='socket.cleanup';
     try{
       await cleanup;
       if(!active())return;
+      stage='lock.acquire';
       if(!await takeOwnership()){
         if(active())temporary('Outra instância mantém a sessão');
         return;
@@ -321,6 +331,7 @@ export function createBaileys({
         if(status==='failed')attempt=0;
       }
       error=null;
+      stage='auth.lookup';
       if(!manual&&!await db.baileysAuth.findUnique({where:{id:'creds'},select:{id:true}})){
         const orphaned=recoveryRequired||await db.baileysAuth.count?.();
         if(active()&&orphaned)halt('invalid',ATTENTION,'Credenciais ausentes ou incompletas');
@@ -328,10 +339,12 @@ export function createBaileys({
         return;
       }
       if(!active())return;
-      const store=await loadAuth(db,err=>{
+      stage='auth.load';
+      const store=await loadAuth(db,(err,operation)=>{
+        if(active())report(err.invalidAuth?'auth.decode':operation||'auth.write',err);
         if(active()&&!err.invalidAuth)monitor.failed();
         if(active())halt(err.invalidAuth?'invalid':'failed',err.invalidAuth?ATTENTION:'Falha ao persistir a sessão. Verifique o banco.',err.invalidAuth?'Chaves ilegíveis':'Falha de gravação');
-      },owner.fence,()=>{if(active())monitor.persisted();});
+      },owner.fence,()=>{if(active())monitor.persisted();},(op,err)=>{if(active())report(op,err);});
       if(!active()){await store.close();return;}
       auth=store;
       const creds=store.state.creds;
@@ -348,10 +361,15 @@ export function createBaileys({
       record(manual?'Conexão solicitada no painel':attempt?'Tentativa de reconexão':'Retomando sessão salva');
       await journal;
       if(!active()||brokenJournal)return;
+      stage='web.version';
       const waWeb=await latest({signal:AbortSignal.timeout(8000)});
+      if(waWeb.error&&active())report(stage,waWeb.error);
       if(!active())return;
+      stage='lock.verify';
       await owner.verify?.();
       if(!active())return;
+      stage='socket.create';
+      socketId=epoch;
       socket=makeSocket({auth:store.state,version:waWeb.version,logger:monitor.logger(active),
         msgRetryCounterCache:retryCounters,
         browser:Browsers.ubuntu('Chrome'),markOnlineOnConnect:false,syncFullHistory:false,
@@ -363,7 +381,6 @@ export function createBaileys({
           return item.message;
         }
       });
-      socketId=epoch;
       attach(socket,store,manual,epoch);
       watchdog=timer(()=>{
         if(!active()||!socket||!['connecting','reconnecting'].includes(status))return;
@@ -374,6 +391,7 @@ export function createBaileys({
     }catch(err){
       if(!active())return;
       if(err.status===429)throw err;
+      report(stage,err);
       if(err.invalidAuth){halt('invalid',ATTENTION,'Credenciais ilegíveis. Confira a chave configurada.');return;}
       const old=stopSocket();
       endTransport(old,true);
@@ -440,6 +458,7 @@ export function createBaileys({
         record('Desconexão manual autorizada');
       }else{
         clearInterval(metricsTimer);
+        diagnostics.flush();
         if(owner){
           if(recoveryRequired)status='invalid';
           else if(status!=='failed')status='disconnected';
@@ -497,7 +516,7 @@ export function createBaileys({
           if(!owner||closing||shutdown||channel.ws?.isOpen===false||socket!==channel||status!=='connected')throw new Error('Conexão substituída.');
         };
         try{
-          const result=await deliver(channel,to,text,{messageId,beforeSend:async()=>{
+          const result=await deliver(channel,to,text,{messageId,report,beforeSend:async()=>{
             await verify();
             if(operation){
               await reserve(db,operation,messageId);

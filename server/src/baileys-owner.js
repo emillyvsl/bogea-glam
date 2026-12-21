@@ -12,10 +12,10 @@ export async function acquireOwner(onLost,{url=process.env.DATABASE_URL,Client=p
     clearInterval(pruning);
     clearTimeout(expiry);
   }
-  function lost(){
+  function lost(stage,error){
     if(!active)return;
     clear();
-    onLost();
+    onLost(stage,error);
     client.end().catch(()=>{});
   }
   function verify(){
@@ -25,13 +25,13 @@ export async function acquireOwner(onLost,{url=process.env.DATABASE_URL,Client=p
     ).then(({rows})=>{
       if(!active||!rows[0].held)throw new Error('Trava perdida.');
       clearTimeout(expiry);
-      expiry=setTimeout(lost,5000);
+      expiry=setTimeout(()=>lost('lock.heartbeat_timeout'),5000);
       expiry.unref();
-    }).catch(error=>{lost();throw error;}).finally(()=>{probe=null;});
+    }).catch(error=>{lost('lock.verify',error);throw error;}).finally(()=>{probe=null;});
     return probe;
   }
-  client.on('error',lost);
-  client.on('end',lost);
+  client.on('error',err=>lost('lock.connection_error',err));
+  client.on('end',()=>lost('lock.connection_closed'));
   // The newest event is also the restart checkpoint, even after a long outage.
   const prune=()=>client.query("DELETE FROM baileys_connection_events WHERE created_at < now()-interval '90 days' AND id < (SELECT max(id) FROM baileys_connection_events)");
   try{
@@ -53,7 +53,7 @@ export async function acquireOwner(onLost,{url=process.env.DATABASE_URL,Client=p
     await verify();
     heartbeat=setInterval(()=>verify().catch(()=>{}),1500);
     heartbeat.unref();
-    pruning=setInterval(()=>prune().catch(lost),86400000);
+    pruning=setInterval(()=>prune().catch(err=>lost('lock.prune',err)),86400000);
     pruning.unref();
     // On an unclean handover allow the previous socket's five-second
     // watchdog to expire before granting a new transport access.
@@ -70,7 +70,7 @@ export async function acquireOwner(onLost,{url=process.env.DATABASE_URL,Client=p
           AND classid=5241 AND objid=7001 AND objsubid=2 AND granted
         ) AS held`;
         if(!active||!rows[0]?.held){
-          lost();
+          lost('lock.write_fence');
           throw new Error('Trava perdida durante gravação da sessão.');
         }
       },
