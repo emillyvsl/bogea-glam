@@ -5,6 +5,15 @@ datasource db {
   provider = "postgresql"
   url = env("DATABASE_URL")
 }
+model BaileysDispatch {
+  operation String @id
+  sid String @unique
+  state String @default("uncertain")
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  @@index([updatedAt], map: "baileys_dispatch_updated_idx")
+  @@map("baileys_dispatch")
+}
+
 model BaileysAuth {
   id String @id
   encrypted String @db.Text

@@ -47,7 +47,7 @@ export async function processBirthdays({db=prisma,now=new Date(),connected=()=>b
     });
     if(!entry)continue;
     try{
-      const result=await send(phone,birthdayText(client.clientName));
+      const result=await send(phone,birthdayText(client.clientName),'birthday:'+entry.id);
       await db.birthdayGreeting.update({where:{id:entry.id},data:{status:result.status,sid:result.sid,error:null}});
       processed++;
     }catch(error){

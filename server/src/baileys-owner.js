@@ -43,6 +43,13 @@ export async function acquireOwner(onLost,{url=process.env.DATABASE_URL,Client=p
     const history=(await client.query(
       'SELECT created_at AS "at",status,reason,code,attempt,retry_at AS "retryAt",bad_mac AS "badMac",decrypt_failures AS "decryptFailures",recovery_required AS "recoveryRequired",last_manual_at AS "lastManualAt" FROM baileys_connection_events ORDER BY id DESC LIMIT 40'
     )).rows;
+    // Status history is paged. Count the whole current recovery cycle.
+    const badSessions=(await client.query(`
+      SELECT count(*)::int AS failures FROM baileys_connection_events
+      WHERE code=500 AND id>COALESCE((
+        SELECT max(id) FROM baileys_connection_events
+        WHERE reason IN ('Transporte aberto por 2 minutos','Conexão estável por 2 minutos','Desconexão manual autorizada')
+      ),0)`)).rows[0].failures;
     await verify();
     heartbeat=setInterval(()=>verify().catch(()=>{}),1500);
     heartbeat.unref();
@@ -55,7 +62,7 @@ export async function acquireOwner(onLost,{url=process.env.DATABASE_URL,Client=p
       await verify();
     }
     return {
-      history,verify,
+      history,badSessions,verify,
       async fence(tx){
         if(!active)throw new Error('Trava perdida.');
         const rows=await tx.$queryRaw`SELECT EXISTS(

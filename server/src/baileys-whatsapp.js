@@ -1,10 +1,11 @@
+import {reserve,receipt} from './baileys-dispatch.js';
 import {isRoot} from './auth.js';
 import makeWASocket, {
-  Browsers,
+  Browsers,generateMessageIDV2,
   DisconnectReason,
   fetchLatestWaWebVersion,
 } from '@whiskeysockets/baileys';
-import pino from 'pino';
+import {monitorSignal} from './baileys-health.js';
 import QRCode from 'qrcode';
 import {prisma} from './db.js';
 import {baileysConfigured,databaseAuth} from './baileys-auth.js';
@@ -14,17 +15,16 @@ import {protectSignalLogs,signalCounts} from './signal-log-privacy.js';
 
 protectSignalLogs();
 
-const MAX_RETRIES=8;
-const BAD_SESSION_LIMIT=3;
+const instance=process.env.RAILWAY_REPLICA_ID||crypto.randomUUID();
 const MANUAL_INTERVAL=60000;
 const CONNECT_DEADLINE=45000;
 const paused=()=>String(process.env.BAILEYS_AUTO_RESUME??'true').trim().toLowerCase()!=='true';
 const conflict=(message,status=409)=>Object.assign(new Error(message),{status});
-const ATTENTION='Sessão inválida. Reconexão automática suspensa. O administrador deve verificar os dispositivos vinculados e a configuração da sessão.';
+const ATTENTION='Sessão requer verificação. Reconexão automática suspensa. O administrador deve verificar os dispositivos vinculados e a configuração da sessão.';
 const TEMPORARY=new Set([408,428,503,515]);
 export function createBaileys({
   db=prisma,makeSocket=makeWASocket,loadAuth=databaseAuth,claim=acquireOwner,
-  latest=fetchLatestWaWebVersion,qrImage=value=>QRCode.toDataURL(value,{width:280,margin:2}),
+  random=Math.random,latest=fetchLatestWaWebVersion,qrImage=value=>QRCode.toDataURL(value,{width:280,margin:2}),
   later=setTimeout,cancel=clearTimeout,counts=signalCounts,
   deliver=sendWithTyping,clock=Date.now,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 }={}){
@@ -33,14 +33,24 @@ export function createBaileys({
   let status='disconnected',error=null,attempt=0,qr=null,code=null,retryAt=null;
   let generation=0,shutdown=false,closing=null,history=[],journal=Promise.resolve();
   let sends=Promise.resolve(),pairing=null,cleanup=Promise.resolve(),lastPairAt=0,lastSend=null;
+  const monitor=monitorSignal(counts,clock);
+  const sha=/^[a-f0-9]{7,64}$/i.test(process.env.RAILWAY_GIT_COMMIT_SHA||'')?process.env.RAILWAY_GIT_COMMIT_SHA:null;
+  let activeListeners=0,badSessions=0;
   let baseline={...counts},metricsTimer=null;
+  let socketId=0,pending=null,receiptErrors=0;
+  const receipts=new Set();
+  let detach=null;
+  let lastOpen=null,lastClose=null,lastSaved=null,downSince=null,recoveryMs=null,reconnects=0;
+  const telemetry=()=>({sha,activeListeners,activeSockets:Number(!!socket),badSessions,
+    health:['failed','invalid'].includes(status)?'unhealthy':monitor.health(status==='connected',!!owner),...monitor.metrics(),instance,pending,socketId,lastOpen,lastClose,lastSaved,recoveryMs,reconnects,
+    held:!!owner,uptimeMs:lastOpen&&status==='connected'?Date.now()-lastOpen:0});
   const outgoing=new Map();
   function remember(message){
     if(!message?.key?.id||!message.message)return;
     outgoing.set(message.key.id,{message:message.message,time:Date.now()});
     for(const [id,item] of outgoing)if(Date.now()-item.time>3600000||outgoing.size>100)outgoing.delete(id);
   }
-  const snapshot=()=>({configured:baileysConfigured(),status,qr,code,error,lastSend,attempt,retryAt,
+  const snapshot=()=>({...telemetry(),signalWindow:monitor.sample(),phase:shutdown||closing?'stopping':status==='qr'?'authentication_required':status==='invalid'?'session_invalid':status,configured:baileysConfigured(),status,qr,code,error,lastSend,attempt,retryAt,
     paused:paused(),manualAfter:lastManualAt?new Date(+lastManualAt+MANUAL_INTERVAL):null,history:history.slice(0,30),signal:{...counts},typingDelayMs:typingDelay(),
     number:socket?.user?.id?.split(':')[0]?.split('@')[0]||null});
   function timer(callback,ms){
@@ -52,10 +62,10 @@ export function createBaileys({
     cancel(retry);cancel(stable);cancel(watchdog);watchdog=null;
     retry=stable=retryAt=null;
   }
-  function record(reason,number=null){
+  function record(reason,number=null,interval=undefined){
     const target=owner;
     if(status==='invalid')recoveryRequired=true;
-    const event={at:new Date(),status,reason,code:number,attempt,retryAt,recoveryRequired,lastManualAt,
+    const event={...telemetry(),interval,at:new Date(),status,reason,code:number,attempt,retryAt,recoveryRequired,lastManualAt,
       badMac:counts.badMac-baseline.badMac,decryptFailures:counts.decryptFailures-baseline.decryptFailures};
     baseline={...counts};
     history=[event,...history].slice(0,40);
@@ -65,8 +75,12 @@ export function createBaileys({
     }).catch(()=>{
       if(owner!==target||brokenJournal)return;
       brokenJournal=true;
-      console.error('[baileys] Histórico indisponível. Retomada suspensa.');
-      if(status!=='invalid'&&!shutdown&&!closing)halt('failed','Falha ao gravar histórico no banco.');
+      console.error('[baileys] Histórico indisponível. Verifique o PostgreSQL.');
+      if(!['invalid','failed'].includes(status)&&!shutdown&&!closing){
+        const token=ownerToken;
+        lost(token);
+        cleanup=Promise.all([cleanup,target.release().catch(()=>{})]);
+      }
     });
     return journal;
   }
@@ -83,10 +97,11 @@ export function createBaileys({
     ++generation;
     clearTimers();
     const old=socket,store=auth;
+    detach?.();detach=null;
     socket=auth=qr=code=pairing=null;
     if(store)cleanup=Promise.all([cleanup,store.close()]).then(()=>{},()=>{
       error='Falha ao finalizar gravações da sessão.';
-      if(status!=='invalid'){
+      if(status!=='invalid'&&owner){
         clearTimers();status='failed';record('Falha ao persistir alterações pendentes');
       }
     });
@@ -103,31 +118,32 @@ export function createBaileys({
     ownerToken=owner=null;
     clearInterval(metricsTimer);
     const old=stopSocket();
+    const canResume=!['invalid','failed'].includes(status);
     if(status!=='invalid'){
-      status='failed';error='Perda da trava de sessão no banco. Verifique a conexão antes de tentar novamente.';
+      status='failed';error='Trava perdida. Envios suspensos.';
     }
-    record('Trava do banco perdida');
+    brokenJournal=false;
+    if(canResume&&!shutdown&&!closing&&!recoveryRequired)temporary('Trava do banco perdida');
+    else record('Trava do banco perdida');
     endTransport(old,true);
   }
   function schedule(delay){
     const expected=generation;
-    status='reconnecting';
+    cancel(retry);
+    status='reconnecting';error=null;
     retryAt=new Date(Date.now()+delay);
     retry=timer(()=>{
       if(expected!==generation||shutdown||closing)return;
+      if(!retry)return;
       retry=null;
       start(false).catch(()=>{});
     },delay);
   }
   function temporary(reason,number=null){
     if(recoveryRequired){halt('invalid',ATTENTION,reason,number);return;}
-    if(attempt>=MAX_RETRIES){
-      lastManualAt=new Date();
-      halt('failed','Limite de reconexões atingido. Verifique a conexão e tente manualmente.',reason,number);
-      return;
-    }
-    attempt++;
-    schedule(Math.min(60000,2000*2**(attempt-1)));
+    attempt=Math.min(1000000,attempt+1);
+    const base=number===515&&attempt===1?250:Math.min(60000,2000*2**Math.min(5,attempt-1));
+    schedule(Math.round(base*(0.8+random()*0.4)));
     record(reason,number);
   }
   async function takeOwnership(){
@@ -139,8 +155,18 @@ export function createBaileys({
     owner=acquired;
     brokenJournal=false;
     history=acquired.history;
+    badSessions=acquired.badSessions??0;
+    if(acquired.badSessions==null){
+      for(const event of history){
+        if(event.reason==='Transporte aberto por 2 minutos'||event.reason==='Desconexão manual autorizada')break;
+        if(event.code===500)badSessions++;
+      }
+    }
+    lastOpen??=history.find(e=>e.reason==='Conexão aberta')?.at||null;
+    const recent=history.find(e=>e.code!=null);
+    if(recent&&!lastClose)lastClose={at:recent.at,reason:recent.reason,code:recent.code};
     const previous=history[0];
-    attempt=previous?.attempt||0;
+    attempt=Math.max(attempt,previous?.attempt||0);
     lastManualAt=previous?.lastManualAt?new Date(previous.lastManualAt):null;
     recoveryRequired=previous?.status==='invalid'||!!previous?.recoveryRequired;
     if(recoveryRequired){
@@ -149,33 +175,64 @@ export function createBaileys({
       status='failed';error='Reconexão suspensa. Verifique o histórico e tente manualmente.';
     }
     metricsTimer=setInterval(()=>{
-      if(baseline.badMac!==counts.badMac||baseline.decryptFailures!==counts.decryptFailures)record('Resumo de falhas de mensagens');
+      if(db.notification)db.notification.count({where:{status:'Na fila'}}).then(count=>{
+        if(pending!==count||receiptErrors){
+          console.info('[baileys]',JSON.stringify({at:new Date(),instance,pending:count,receiptErrors}));
+          receiptErrors=0;pending=count;
+        }
+      }).catch(()=>{pending=null;});
+      if(socket?.ws?.isOpen===false&&status==='connected'){
+        lastClose={at:new Date(),reason:'Transporte fechado',code:428};
+        downSince??=Date.now();
+        endTransport(stopSocket(),true);
+        temporary(lastClose.reason,428);
+      }
+      const interval=monitor.rotate();
+      if(interval.badMac||interval.decryptFailures||interval.envelopes||interval.retries||interval.writesFailed||interval.limits||interval.mappingErrors){
+        record('Resumo de falhas de mensagens',null,interval);
+      }else if(status==='connected')console.info('[baileys]',JSON.stringify({...telemetry(),at:new Date(),interval}));
     },60000);
     metricsTimer.unref();
     return true;
   }
   function attach(current,store,manual,epoch){
     const active=()=>epoch===generation&&socket===current&&!shutdown&&!closing;
+    const handlers=[];
+    function listen(event,handler){
+      current.ev.on(event,handler);
+      handlers.push([event,handler]);activeListeners++;
+    }
+    detach=()=>{activeListeners=0;for(const [event,handler] of handlers)current.ev.off(event,handler);};
     let qrSequence=0;
-    current.ev.on('messages.update',updates=>{
+    listen('messages.update',updates=>{
       if(!active())return;
       for(const {key,update} of updates){
-        if(!lastSend?.sid||key.id!==lastSend.sid||key.fromMe!==true||typeof update.status!=='number')continue;
-        if(update.status>=3)lastSend={...lastSend,status:'delivered'};
-        else if(update.status===2&&lastSend.status!=='delivered')lastSend={...lastSend,status:'server_ack'};
-        else if(update.status===0&&lastSend.status!=='delivered')lastSend={...lastSend,status:'failed',error:'O WhatsApp informou falha no envio.'};
+        if(!key?.id||key.fromMe!==true||typeof update.status!=='number')continue;
+        const state=['failed',null,'server_ack','delivered','read','read'][update.status];
+        if(!state)continue;
+        if(db.$executeRaw){
+          const task=receipt(db,key.id,state).catch(()=>{
+            if(++receiptErrors===1)console.warn('[baileys] Falha ao registrar recibo.');
+          }).finally(()=>receipts.delete(task));
+          receipts.add(task);
+        }
+        if(update.status>=2&&(lastSend?.sid===key.id||outgoing.has(key.id)))monitor.confirmed();
+        if(lastSend?.sid!==key.id||lastSend.status==='read')continue;
+        if(lastSend.status==='delivered'&&state!=='read')continue;
+        if(lastSend.status==='failed'&&state==='server_ack')continue;
+        lastSend={...lastSend,status:state};
       }
     });
-    current.ev.on('creds.update',patch=>{
+    listen('creds.update',patch=>{
       if(epoch!==generation||socket!==current)return;
       Object.assign(store.state.creds,patch);
-      store.saveCreds().catch(()=>{if(active())halt('failed','Falha ao salvar credenciais. Verifique o banco.');});
+      store.saveCreds().then(()=>{if(active())lastSaved=new Date();}).catch(()=>{if(active())halt('failed','Falha ao salvar credenciais. Verifique o banco.');});
     });
-    current.ev.on('connection.update',update=>{
+    listen('connection.update',update=>{
       if(epoch!==generation||socket!==current)return;
       if(!active()){
         const code=update.lastDisconnect?.error?.output?.statusCode;
-        if(update.connection==='close'&&[401,411,500].includes(code)){
+        if(update.connection==='close'&&[401,411].includes(code)){
           status='invalid';error=ATTENTION;record(DisconnectReason[code],code);
         }
         return;
@@ -183,16 +240,21 @@ export function createBaileys({
       if(update.connection==='close'){
         const raw=update.lastDisconnect?.error?.output?.statusCode;
         const reason=Number.isInteger(raw)&&raw>=100&&raw<=999?raw:null;
-        const name=DisconnectReason[reason]||'Conexão fechada sem código';
+        const name=reason===408?'connectionLost/timedOut':DisconnectReason[reason]||'Conexão fechada sem código';
+        lastClose={at:new Date(),reason:name,code:reason,activeMs:status==='connected'&&lastOpen?Date.now()-lastOpen:0};
+        downSince??=Date.now();
         const waiting=status==='qr';
         // Reuse the persisted retry count. A short-lived open must not replenish it.
-        const retryBadSession=reason===500&&!recoveryRequired&&store.state.creds.me?.id&&
-          (status==='connected'||status==='reconnecting')&&attempt<BAD_SESSION_LIMIT;
-        stopSocket();
-        if(retryBadSession){
+        const retryBadSession=reason===500&&!recoveryRequired&&store.state.creds.me?.id;
+        const previous=stopSocket();
+        if(previous.ws&&!previous.ws.isClosed)endTransport(previous);
+        if(retryBadSession&&++badSessions>5){
+          status='failed';error='Código 500 repetido. Verifique a sessão e a persistência antes de tentar novamente.';
+          record('Limite de recuperação para badSession',reason);
+        }else if(retryBadSession){
           temporary('badSession: nova tentativa com a sessão salva',reason);
         }else if(recoveryRequired||[401,500,411].includes(reason)){
-          status='invalid';error=ATTENTION;record(name,reason);
+          status='invalid';error=reason===401?'Vínculo encerrado pelo WhatsApp. Nova autenticação necessária.':ATTENTION;record(name,reason);
         }else if(reason===440||reason===403){
           status='failed';error=reason===440?'Conexão substituída. Verifique outras instâncias.':'Conexão recusada pelo WhatsApp.';
           record(name,reason);
@@ -206,10 +268,12 @@ export function createBaileys({
         if(status==='connected')return;
         cancel(watchdog);watchdog=null;
         status='connected';qr=code=error=null;
+        monitor.opened();lastOpen=new Date();
+        if(downSince!=null){recoveryMs=Date.now()-downSince;downSince=null;reconnects++;}
         record('Conexão aberta');
         stable=timer(()=>{
           if(!active())return;
-          attempt=0;recoveryRequired=false;record('Conexão estável por 2 minutos');
+          attempt=0;badSessions=0;recoveryRequired=false;record('Transporte aberto por 2 minutos');
         },120000);
       }else if(update.qr){
         if(!manual||store.state.creds.me?.id||status==='connected'){
@@ -263,8 +327,9 @@ export function createBaileys({
       }
       if(!active())return;
       const store=await loadAuth(db,err=>{
+        if(active()&&!err.invalidAuth)monitor.failed();
         if(active())halt(err.invalidAuth?'invalid':'failed',err.invalidAuth?ATTENTION:'Falha ao persistir a sessão. Verifique o banco.',err.invalidAuth?'Chaves ilegíveis':'Falha de gravação');
-      },owner.fence);
+      },owner.fence,()=>{if(active())monitor.persisted();});
       if(!active()){await store.close();return;}
       auth=store;
       const creds=store.state.creds;
@@ -285,11 +350,12 @@ export function createBaileys({
       if(!active())return;
       await owner.verify?.();
       if(!active())return;
-      socket=makeSocket({auth:store.state,version:waWeb.version,logger:pino({level:'silent'}),
+      socket=makeSocket({auth:store.state,version:waWeb.version,logger:monitor.logger(active),
         browser:Browsers.ubuntu('Chrome'),markOnlineOnConnect:false,syncFullHistory:false,
         shouldSyncHistoryMessage:()=>false,connectTimeoutMs:20000,defaultQueryTimeoutMs:20000,
-        getMessage:async key=>{const item=outgoing.get(key.id);return item&&Date.now()-item.time<=3600000?item.message:undefined;}
+        getMessage:async key=>{if(!active())return;const item=outgoing.get(key.id);return item&&Date.now()-item.time<=3600000?item.message:undefined;}
       });
+      socketId=epoch;
       attach(socket,store,manual,epoch);
       watchdog=timer(()=>{
         if(!active()||!socket||!['connecting','reconnecting'].includes(status))return;
@@ -351,6 +417,7 @@ export function createBaileys({
       }else await current?.end?.(undefined);
       stopSocket();
       await cleanup;
+      await Promise.allSettled([...receipts]);
       if(permanent){
         if(!owner)throw new Error('Trava da sessão indisponível.');
         const held=owner;
@@ -359,7 +426,7 @@ export function createBaileys({
           await tx.baileysAuth.deleteMany({});
           await held.fence?.(tx);
         });
-        recoveryRequired=false;lastManualAt=null;
+        recoveryRequired=false;lastManualAt=null;badSessions=0;
         status='disconnected';error=null;attempt=0;
         outgoing.clear();lastSend=null;
         record('Desconexão manual autorizada');
@@ -405,24 +472,41 @@ export function createBaileys({
       pairing=request;
       try{return await request;}finally{if(pairing===request)pairing=null;}
     },
-    send(to,text){
+    send(to,text,operation){
       const run=async()=>{
-        if(status!=='connected'||!socket||closing||shutdown)throw Object.assign(new Error('WhatsApp desconectado. Reconecte no gerenciador.'),{uncertain:false,offline:true});
+        if(status!=='connected'||!socket||socket.ws?.isOpen===false||closing||shutdown)throw Object.assign(new Error('WhatsApp desconectado. Reconecte no gerenciador.'),{uncertain:false,offline:true,status:503});
         const source=socket;
         const wait=nextSend-clock();
         if(wait>0)await sleep(wait);
-        if(socket!==source||status!=='connected'||closing||shutdown)throw Object.assign(new Error('Envio suspenso.'),{offline:true,uncertain:false});
+        if(socket!==source||status!=='connected'||closing||shutdown)throw Object.assign(new Error('Envio suspenso.'),{offline:true,uncertain:false,status:503});
         nextSend=clock()+3000;
         const state={status:'sending',startedAt:new Date().toISOString(),destination:'…'+whatsappNumber(to).slice(-4)};
         lastSend=state;
         const channel=socket;
+        const messageId=operation?generateMessageIDV2(channel.user?.id):undefined;
+        const verify=async()=>{
+          await owner?.verify?.();
+          if(!owner||closing||shutdown||channel.ws?.isOpen===false||socket!==channel||status!=='connected')throw new Error('Conexão substituída.');
+        };
         try{
-          const result=await deliver(channel,to,text,{beforeSend:async()=>{
-            await owner?.verify?.();
-            if(!owner||socket!==channel||status!=='connected')throw new Error('Conexão substituída.');
-          },onSent:message=>{remember(message);lastSend={...state,status:'accepted',sid:message.key.id};}});
+          const result=await deliver(channel,to,text,{messageId,beforeSend:async()=>{
+            await verify();
+            if(operation){
+              await reserve(db,operation,messageId);
+              try{await verify();}
+              catch(error){
+                await db.$executeRaw`DELETE FROM baileys_dispatch WHERE operation=${operation} AND sid=${messageId} AND state='uncertain'`;
+                throw error;
+              }
+              lastSend={...state,sid:messageId};
+            }
+          },onSent:async message=>{
+            remember(message);
+            if(lastSend?.status==='sending')lastSend={...state,status:'accepted',sid:message.key.id};
+            if(operation)await receipt(db,messageId,'accepted');
+          }});
           return result;
-        }catch(error){if(!error.uncertain&&socket!==channel)error.offline=true;lastSend={...state,status:error.uncertain?'uncertain':'failed',error:error.message};throw error;}
+        }catch(error){if(!error.uncertain&&socket!==channel)error.offline=true;if(lastSend?.status==='sending')lastSend={...lastSend,status:error.uncertain?'uncertain':'failed',error:error.message};throw error;}
       };
       const result=sends.then(run);sends=result.catch(()=>{});return result;
     }
@@ -437,18 +521,29 @@ export async function baileysReadiness(db=prisma){
   try{await db.baileysAuth.findUnique({where:{id:'creds'},select:{id:true}});databaseReady=true;}catch{}
   return {providerSelected,keyConfigured,databaseReady};
 }
+export function operationKey(req){
+  const key=req.body?.operationId??req.get?.('Idempotency-Key');
+  if(typeof key!=='string'||!/^[a-zA-Z0-9_-]{16,80}$/.test(key))throw conflict('Informe uma chave de operação válida.',400);
+  return key;
+}
 export function registerBaileys(app,requireRoot,requireManagement=requireRoot){
-  const publicStatus=state=>({status:state.status,paused:state.paused,manualAfter:state.manualAfter,number:state.number,qr:state.qr,code:state.code,configured:state.configured,...(state.status==='invalid'?{error:ATTENTION}:{})});
+  const publicStatus=state=>({status:state.status,health:state.health,phase:state.phase,lastOpen:state.lastOpen,lastClose:state.lastClose,attempt:state.attempt,retryAt:state.retryAt,uptimeMs:state.uptimeMs,pending:state.pending,paused:state.paused,manualAfter:state.manualAfter,number:state.number,qr:state.qr,code:state.code,configured:state.configured,...(state.status==='invalid'?{error:ATTENTION}:{})});
   const present=(req,state)=>isRoot(req.user)?state:publicStatus(state);
   app.get('/api/admin/whatsapp/baileys',requireManagement,async(req,res)=>{
     const state=baileys.status(),setup=await baileysReadiness();
+    if(state.pending==null)state.pending=await prisma.notification.count({where:{status:'Na fila'}}).catch(()=>null);
+    if(isRoot(req.user)&&setup.databaseReady){
+      state.recentDispatches=await prisma.$queryRaw`SELECT state,updated_at AS "at" FROM baileys_dispatch ORDER BY updated_at DESC LIMIT 5`.catch(()=>null);
+    }
     res.json(isRoot(req.user)?{...state,setup}:{...publicStatus(state),setup:{databaseReady:setup.databaseReady}});
   });
   app.post('/api/admin/whatsapp/baileys/message',requireRoot,async(req,res)=>{
-    const text=typeof req.body.text==='string'?req.body.text.trim():'';
+    const text=typeof req.body?.text==='string'?req.body.text.trim():'';
     if(!text||text.length>2000)return res.status(400).json({error:'Escreva uma mensagem de até 2.000 caracteres.'});
     if(!baileysConfigured()||baileys.status().status!=='connected')return res.status(409).json({error:'Conecte o WhatsApp pelo Baileys antes de enviar.'});
-    const result=await baileys.send(req.body.phone,text);
+    whatsappNumber(req.body.phone);
+    const key=operationKey(req);
+    const result=await baileys.send(req.body.phone,text,'manual:'+key);
     res.json({...result,message:'Mensagem aceita pelo Baileys. Confira o recebimento no destino.'});
   });
   app.post('/api/admin/whatsapp/baileys/retry-saved',requireRoot,async(_req,res)=>res.json(await baileys.retrySaved()));
