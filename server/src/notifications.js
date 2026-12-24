@@ -11,10 +11,15 @@ import {bookingWhatsAppText} from './baileys-text.js';
 export const whatsappProvider=()=>['meta','baileys'].includes(process.env.WHATSAPP_PROVIDER)?process.env.WHATSAPP_PROVIDER:'twilio';
 export const notificationsConfigured = () => whatsappProvider()==='baileys'?baileysConfigured():whatsappProvider()==='meta' ? metaConfigured()&&!!process.env.META_WHATSAPP_CONFIRMATION_TEMPLATE : process.env.TWILIO_ENABLED === 'true' && !!process.env.TWILIO_ACCOUNT_SID && !!process.env.TWILIO_AUTH_TOKEN && !!process.env.TWILIO_FROM && !!process.env.TWILIO_CONFIRMATION_SID && !!process.env.TWILIO_REMINDER_SID;
 export const cancellationConfigured=()=>notificationsConfigured()&&(whatsappProvider()==='baileys'||!!(whatsappProvider()==='meta'?process.env.META_WHATSAPP_CANCELLATION_TEMPLATE:process.env.TWILIO_CANCELLATION_SID));
+// Public bookings since this notice receive service updates automatically.
+// Keep the recorded choice for older bookings and staff-created appointments.
+const automaticNoticesFrom='2026-12-23';
+const receivesBookingUpdates=booking=>booking.whatsappConsent===true||
+  (booking.customerId!=null&&booking.termsVersion>=automaticNoticesFrom);
 export async function queueCancellation(db,booking){
   if(booking.status!=='Cancelado')return;
   await db.notification.updateMany({where:{bookingId:booking.id,status:'Na fila',kind:{not:'cancellation-client'}},data:{status:'Cancelada'}});
-  if(booking.isTest||!cancellationConfigured()||!booking.whatsappConsent)return;
+  if(booking.isTest||!cancellationConfigured()||!receivesBookingUpdates(booking))return;
   booking.protocol=await ensureProtocol(db,booking);
   await db.notification.upsert({where:{bookingId_kind:{bookingId:booking.id,kind:'cancellation-client'}},update:{},create:{bookingId:booking.id,kind:'cancellation-client',phone:phone(booking.whatsapp),body:bookingWhatsAppText(booking,'cancellation-client'),scheduledAt:new Date()}});
 }
@@ -23,7 +28,7 @@ export async function queueConfirmation(db, booking, remindersOnly=false) {
   if(booking.status!=='Confirmado')return;
   booking.protocol=await ensureProtocol(db,booking);
   if(!remindersOnly)await queueBookingEmail(db,booking);
-  if (!notificationsConfigured() || !booking.whatsappConsent) return;
+  if (!notificationsConfigured() || !receivesBookingUpdates(booking)) return;
   const salon = await getSalon(db);
   const start = new Date(`${dateString(booking.bookingDate)}T${minutesToTime(booking.startMinute)}:00-05:00`);
   if (start <= new Date()) return;
@@ -67,7 +72,13 @@ export function processNotifications(options){
 async function dispatchNotifications({includeReminders=true,db=prisma,sendBaileys=(...args)=>baileys.send(...args),isBaileysConnected=()=>baileys.status().status==='connected'}={}) {
   if (!notificationsConfigured()) return { processed: 0, configured: false };
   if(whatsappProvider()==='baileys'&&!isBaileysConnected())return {processed:0,configured:true,connected:false};
-  if(includeReminders){const future=await db.booking.findMany({where:{status:'Confirmado',whatsappConsent:true,bookingDate:{gte:new Date(localNow().date+'T00:00:00Z')}},orderBy:{bookingDate:'asc'},take:500});for(const booking of future)await queueConfirmation(db,booking,true);}
+  if(includeReminders){
+    const future=await db.booking.findMany({where:{
+      status:'Confirmado',bookingDate:{gte:new Date(localNow().date+'T00:00:00Z')},
+      OR:[{whatsappConsent:true},{customerId:{not:null},termsVersion:{gte:automaticNoticesFrom}}]
+    },orderBy:{bookingDate:'asc'},take:500});
+    for(const booking of future)await queueConfirmation(db,booking,true);
+  }
   await db.notification.updateMany({ where: { status: 'Enviando', claimedAt: { lt: new Date(Date.now() - 60000) } }, data: { status: 'Inconclusiva', error: 'Envio interrompido; conferir no provedor antes de repetir.' } });
   let processed = 0;
   for (let index = 0; index < 3&&!stopping; index++) {
@@ -96,7 +107,7 @@ async function dispatchNotifications({includeReminders=true,db=prisma,sendBailey
       continue;
     }
     const cancellation=entry.kind==='cancellation-client';
-    if (entry.booking.isTest || entry.booking.status !== (cancellation?'Cancelado':'Confirmado') || !entry.booking.whatsappConsent || (cancellation&&!cancellationConfigured())) { await db.notification.update({ where: { id: entry.id }, data: { status: 'Cancelada' } }); continue; }
+    if (entry.booking.isTest || entry.booking.status !== (cancellation?'Cancelado':'Confirmado') || !receivesBookingUpdates(entry.booking) || (cancellation&&!cancellationConfigured())) { await db.notification.update({ where: { id: entry.id }, data: { status: 'Cancelada' } }); continue; }
     const startAt=new Date(dateString(entry.booking.bookingDate)+'T'+minutesToTime(entry.booking.startMinute)+':00-05:00');
     if(!cancellation&&(startAt<=new Date()||(entry.kind==='reminder-24h-client'&&Date.now()>startAt.getTime()-2*3600000))){await db.notification.update({where:{id:entry.id},data:{status:'Cancelada',error:'Prazo do aviso encerrado.'}});continue;}
     try {

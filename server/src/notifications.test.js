@@ -40,6 +40,27 @@ function fixture(value=booking()){
   return {db,rows,value};
 }
 const run=(db,sendBaileys)=>processNotifications({db,includeReminders:false,isBaileysConnected:()=>true,sendBaileys});
+test('new online bookings receive service messages without recording opt-in',async()=>{
+  const {db,value,rows}=fixture({...booking(),customerId:7,termsVersion:'2026-12-23',whatsappConsent:false,
+    status:'Confirmado',bookingDate:new Date('2032-01-10')});
+  db.salon={findUnique:async()=>null};
+  await queueConfirmation(db,value);
+  assert.deepEqual(rows.map(row=>row.kind),['confirmation-client','reminder-24h-client','reminder-2h-client']);
+  const send=async()=>({status:'Aceita pelo Baileys',sid:'test'});
+  await run(db,send);
+  assert.equal(rows[0].sid,'test');
+  value.status='Cancelado';
+  await queueCancellation(db,value);
+  await run(db,send);
+  assert.equal(rows.at(-1).kind,'cancellation-client');
+  assert.equal(rows.at(-1).sid,'test');
+  assert.equal(value.whatsappConsent,false);
+});
+test('older public bookings retain their original choice',async()=>{
+  const {db,value,rows}=fixture({...booking(),customerId:7,termsVersion:'2026-11-08',whatsappConsent:false});
+  await queueCancellation(db,value);
+  assert.equal(rows.length,0);
+});
 test('cancellation queues once and cancels old confirmation and reminders',async()=>{
   const {db,rows,value}=fixture();
   rows.push({id:1,bookingId:1,kind:'reminder-24h-client',status:'Na fila',scheduledAt:new Date(0),booking:value});
