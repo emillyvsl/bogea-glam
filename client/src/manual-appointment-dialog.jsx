@@ -4,7 +4,6 @@ import BookingCalendar from './booking-calendar';
 import BookingServiceDuration from './booking-service-duration';
 import {freeSlots} from './booking-slots.mjs';
 import {api,dateLabel,money} from './api';
-import {canComplement} from './service-complements';
 
 export default function ManualAppointmentDialog({changeService,form,services,professionals,reserved,onDismiss,onApply}){
   const dialog=useRef(null);
@@ -70,11 +69,11 @@ export default function ManualAppointmentDialog({changeService,form,services,pro
       <label>Serviço
         <select required value={ids[0]||''} onChange={e=>chooseServices([Number(e.target.value)])}>
           <option value="" disabled>Selecione um serviço</option>
-          {services.filter(s=>s.category.trim().toUpperCase()!=='ADICIONAIS').map(s=>
-            <option key={s.id} value={s.id}>{s.name} · {money(s.price)}</option>)}
+          {services.map(s=>
+            <option key={s.id} value={s.id}>{s.name} · {s.category} · {money(s.price)}</option>)}
         </select>
       </label>
-      {services.filter(s=>canComplement(selected[0],s)).map(s=>
+      {ids.length>0&&services.filter(s=>s.id!==ids[0]&&s.category.trim().toUpperCase()==='ADICIONAIS').map(s=>
         <label className="check-label" key={s.id}>
           <input type="checkbox" checked={ids.includes(s.id)} onChange={e=>chooseServices(e.target.checked?[...ids,s.id]:ids.filter(id=>id!==s.id))}/>
           {s.name} · {money(s.price)}

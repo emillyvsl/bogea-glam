@@ -40,7 +40,9 @@ export async function bookingContext(db, date, professionalId, serviceIds, range
     db.block.findMany({ where: { date: { lte: lastDate }, endDate: { gte: bookingDate }, OR: [{ professionalId: null }, { professionalId }] } })
   ]);
   if (!professional?.active || services.length !== serviceIds.length || services.some(s => !Number.isInteger(s.duration) || s.duration < 15 || s.duration > 600) || (!professional.allServices && serviceIds.some(id => !professional.serviceIds.includes(id)))) fail('O profissional não realiza todos os serviços selecionados.');
-  try{validateComplements(services,serviceIds);}catch(error){fail(error.message);}
+  if(!manual){
+    try{validateComplements(services,serviceIds);}catch(error){fail(error.message);}
+  }
   if (manual && (!serviceDurations || typeof serviceDurations !== 'object' || Array.isArray(serviceDurations) ||
     Object.entries(serviceDurations).some(([id, duration]) => !serviceIds.some(serviceId => String(serviceId) === id) ||
       !Number.isInteger(duration) || duration < 15 || duration > 1440))) {

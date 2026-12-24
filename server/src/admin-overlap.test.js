@@ -5,6 +5,22 @@ import assert from 'node:assert/strict';
 import {availablePlan,bookingContext,createBooking} from './salon.js';
 import {overlapLayout} from '../../client/src/agenda-overlaps.mjs';
 const date='2031-11-14',now=new Date('2031-11-01');
+test('manager can book extras alone or with any service, public rules still apply',async()=>{
+  const services=[
+    {id:1,name:'Grampo',category:'ADICIONAIS',duration:15,price:10},
+    {id:2,name:'Corte',category:'CABELO',duration:30,price:50},
+    {id:3,name:'Babyliss',category:'ADICIONAIS',duration:20,price:30}
+  ];
+  const db={salon:{findUnique:async()=>({hours})},professional:{findUnique:async()=>({active:true,allServices:true})},
+    service:{findMany:async({where})=>services.filter(s=>where.id.in.includes(s.id))},
+    booking:{findMany:async()=>[]},block:{findMany:async()=>[]}};
+  for(const ids of [[1],[1,3],[2,1],[1,2]]){
+    await assert.rejects(()=>bookingContext(db,date,1,ids),/adiciona/i);
+    const ctx=await bookingContext(db,date,1,ids,null,true);
+    assert.deepEqual(ctx.services.map(s=>s.id),ids);
+    assert.equal(availablePlan(ctx,date,600,null,now,true).totalPrice,ctx.services.reduce((sum,s)=>sum+s.price,0));
+  }
+});
 const hours=Object.fromEntries(Array.from({length:7},(_,i)=>[i,i===0?null:{open:480,close:1080}]));
 test('overlap explicitly ignores bookings while respecting blocks and opening hours',()=>{
   const ctx={services:[{duration:30,price:0}],duration:30,salon:{hours},professional:{hours:null},bookings:[{id:1,bookingDate:new Date(date),startMinute:600,endMinute:720}],blocks:[]};
