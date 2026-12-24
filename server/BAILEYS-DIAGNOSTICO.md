@@ -1,5 +1,74 @@
 # Diagnóstico do WhatsApp em 21/12/2026
 
+## Leitura dos logs da branch 7.2.4
+
+Filtrar por [baileys] e correlacionar at em UTC, sha, instance e socketId. O primeiro diagnóstico por etapa e código aparece como event=diagnostic. diagnostic.summary contabiliza as repetições adicionais. A janela é de até um minuto, com fechamento periódico enquanto a instância detém a trava. Antes da criação do socket, usar a etapa e a tentativa para identificar a falha. UNKNOWN indica que a biblioteca não entregou um código reconhecido. Nunca registrar a exceção bruta para preencher esse campo.
+
+| Campo ou etapa | Interpretação e próxima verificação |
+|---|---|
+| config.initial_lid_sync_disabled | A 7.2.4 detectou que todos os tipos de histórico foram recusados. Pode perder mapeamentos iniciais LID/PN. Conferir lid.mapping e lid.own_session em homologação. O aviso não prova a causa das quedas. |
+| interval.decryptByCause | Contagens por janela. BAD_MAC indica falha de autenticação da mensagem, NO_SESSION ausência de sessão compatível, MISSING_PRE_KEY falta de pré-chave, DUPLICATE_MESSAGE mensagem já processada, INVALID_SESSION registro ilegível. Comparar com uniqueAffected, retries e limits. |
+| keepalive.failed, keepalive.closed, connection.stream, frame.decode | Correlacionar com lastClose.code do WhatsApp e lastClose.transportCode, por exemplo ECONNRESET ou ETIMEDOUT. Não concluir que o vínculo foi perdido apenas pela queda do transporte. |
+| auth.lookup, auth.load, auth.decode | Verificar disponibilidade do banco, configuração da chave e integridade do estado salvo. Não substituir credenciais. |
+| auth.credentials, auth.signal_keys | O sufixo .retry indica nova tentativa de gravação. P1001 indica banco inacessível, P2024 espera pelo pool e P2034 conflito de escrita ou deadlock. |
+| lock.verify, lock.heartbeat_timeout, lock.connection_closed, lock.write_fence | Conferir a conexão dedicada e a posse antes de retomar. |
+| send.lookup, presence.composing, presence.paused, send.preflight | Falhas de preparação. Uma indisponibilidade da presença não bloqueia por si só o envio. |
+| send.outcome_unknown, send.submitted_persistence | O primeiro indica resultado incerto após a tentativa e o segundo indica submissão com falha ao registrar. Conferir antes de repetir. |
+
+Validação adicional com 118 testes aprovados e integração em PostgreSQL local descartável. A rajada sintética de 10.000 falhas mais um Bad MAC ficou agregada sem imprimir identificadores ou uma linha por falha. O logger não habilita histórico ou modifica o comportamento da recuperação.
+
+## Terceira etapa — atualização isolada para 7.2.4
+
+**Decisão atual — PENDENTE de homologação real. Não publicar.** Os resultados abaixo substituem a avaliação preliminar da segunda etapa. Preservamos os dois relatórios anteriores como histórico.
+
+### Procedência e comparação
+
+**CONFIRMADO.** A implementação corrigida partiu de f59fbdda9668df99160c175a8036e46aa22b56c3 mais as alterações locais das duas etapas anteriores. A baseline completa foi registrada em fix/baileys-sessoes no SHA 0b7e4e4f5900c7a122e27efd3d87d2ae7a8bd48d. A branch test/baileys-upgrade usa outro worktree, .baileys-upgrade, com instalação independente. Nenhum push ou merge.
+
+O [registro oficial npm](https://registry.npmjs.org/@whiskeysockets%2fbaileys/7.2.4) declara o repositório WhiskeySockets/Baileys, assinaturas e atestado de proveniência. O gitHead e o commit da [tag anotada v7.2.4](https://github.com/WhiskeySockets/Baileys/releases/tag/v7.2.4) coincidem em e3e205501c4f74157332651ea75fa6b7a195c549. O SHA-512 calculado sobre o pacote antes da instalação coincidiu com dist.integrity e com o lock. Não foi realizada validação independente da cadeia de atestados.
+
+| Item | Baseline corrigida | Branch de teste |
+|---|---|---|
+| Baileys exato | 7.0.0-rc14 | 7.2.4 |
+| libsignal | 6.0.0 | 7.0.1 com Rust/WASM, baileys-core 0.6.1 e protococktail 3.1058448691.0 |
+| Após cinco incrementos e markRetryFailed | O contador é removido e aceita outro ciclo | O orçamento permanece esgotado e tryIncrement recusa nova tentativa |
+| Reconexão | Gerenciador local sem recuperação do contador | Cache compartilhado entre sockets do mesmo processo, até 10.000 entradas, uma hora após a última escrita |
+| Regressão | 108 de 108 | 107 de 108 na primeira execução, 108 de 108 após atualizar a expectativa do defeito |
+| Novos testes | Não aplicável | 6 aprovados, total de 114, zero falhas ou ignorados |
+| PostgreSQL local | 10 categorias na etapa anterior | 11 categorias, incluindo message-secret e enumeração paginada de IDs |
+| Migração da conta e rollback ao vivo | Pendente | Pendente |
+
+**CONFIRMADO.** Node local 20.16.0 atende ao mínimo 20 do pacote. O backend é JavaScript ESM, sem compilação TypeScript ou Dockerfile versionado. A API mantém o import padrão, AuthenticationState, BufferJSON, creds.update, messages.update, connection.update, códigos 401/403/408/411/428/440/500/503/515, sendMessage, onWhatsApp com telefone, presença e getMessage. A construção e o encerramento do socket real foram exercitados com autoConnect desativado, sem rede. Em operação, o padrão autoConnect mantém a aplicação responsável por recriar o socket. A nova política interna de reconexão se aplica ao modo manual. Não foi introduzido um segundo supervisor.
+
+O lock preserva as demais dependências diretas, inclusive Prisma 6.12.0, pg e pino. A instalação limpa com npm ci --ignore-scripts e geração explícita do cliente Prisma passou. O npm avisou da depreciação de uuid 9.0.1 transitiva. Não houve atualização genérica. A versão efetiva de Node e os limites do Railway continuam pendentes.
+
+### Evidências no código e nas releases
+
+- **CONFIRMADO.** [PR 3107](https://github.com/WhiskeySockets/Baileys/pull/3107) conserva o limite e recupera a contagem compartilhada. [PR 3113](https://github.com/WhiskeySockets/Baileys/pull/3113) revisa quando solicitar reenvio. [PR 3142](https://github.com/WhiskeySockets/Baileys/pull/3142) evita pedidos redundantes ao telefone. [PR 3149](https://github.com/WhiskeySockets/Baileys/pull/3149) utiliza diretamente o incremento protegido pelo lock. Não há patch local dessas rotinas.
+- **CONFIRMADO.** O [PR 3146](https://github.com/WhiskeySockets/Baileys/pull/3146) encerra a conexão em falha ou timeout do ping. Socket/socket.js protege o timer por geração e trata a retomada das mensagens offline em lotes. A fila PostgreSQL da aplicação é independente. O ensaio não simulou a rede real do WhatsApp nem o atraso real da fila remota.
+- **CONFIRMADO.** A [migração 7.1](https://baileys.wiki/migration/v7-1-0) troca a implementação Signal e a emissão de erros. A [migração 7.2](https://baileys.wiki/migration/v7-2-0) exige message-secret. O adaptador genérico já armazena essa categoria cifrada. listIds consulta somente IDs e ajuda a localizar sessões PN legadas na resolução LID. Mantêm-se as transações, verificação de posse, BufferJSON e hidratação protobuf. Nenhuma migração SQL adicional nesta etapa.
+- **CONFIRMADO.** As [releases oficiais](https://github.com/WhiskeySockets/Baileys/releases) incluem correções de exposição de dados de sessão no libsignal antigo e restrições ao reenvio de mensagens recebidas. O fallback getMessage confere origem e destino exato. Um alias PN/LID divergente pode causar uma ausência segura no cache e deve ser testado. A 7.2.4 rejeita buttonsMessage. O sistema envia texto e não usa esse formato. Referências adicionais no [guia oficial](https://baileys.wiki/) e no [Quickstart](https://baileys.wiki/quickstart).
+- **CONFIRMADO.** A telemetria passa a contar erros estruturados de descriptografia por envelope, incluindo indicações explícitas de Bad MAC. Os totais antigos refletiam tentativas internas por sessão. Não comparar volumes brutos entre versões como prova de melhora. Medir também IDs distintos, falhas por janela, recuperação e entrega observada.
+
+### Reprodutibilidade e limites
+
+Em cada diretório server, executar os arquivos src/*.test.js com node --test em ambiente isolado. A baseline mantém o teste original. A atualização preserva os cinco incrementos, a verificação de limite e markRetryFailed e inverte somente o resultado esperado da regressão, com uma verificação adicional de tryIncrement. A contagem sintética do teste de saúde desconta os três erros já contabilizados pelo logger novo.
+
+**CONFIRMADO.** Nos dois testes adicionais com o gerenciador ligado e desligado, o código original de Socket/messages-recv.js executou sendRetryRequest com o transporte substituído em um worker de testes. Duas solicitações antes da troca, depois 20 concorrentes, resultaram nos recibos 1 a 5 e 17 bloqueios. Mais uma troca e uma nova tentativa mantiveram o total em cinco. O teste não acessou o WhatsApp. Os outros quatro testes novos verificaram limite e expiração do cache, privacidade dos erros, construção do socket e proteção do monitor. O cache não sobrevive à troca de processo, expiração ou expulsão por capacidade. Não há garantia de limite global perpétuo.
+
+**CONFIRMADO.** O script check-baileys-owner.js exercitou PostgreSQL descartável real, migrações existentes, registros fictícios, concorrência, rejeição de escrita antiga, posse, perda de conexão, reinício e retenção. O transporte foi simulado. Fixtures binárias não constituem uma conta vinculada.
+
+**PROVÁVEL.** O formato legado padrão de libsignal 7 e o suporte de leitura ao estado anterior favorecem a migração. O README do pacote descreve testes com 6.0.1, enquanto a baseline usa 6.0.0. Não extrapolar essa evidência para todos os registros, sessões com chaves pendentes ou retorno após gravações novas.
+
+**PENDENTE.** Não foi disponibilizada conta exclusiva vinculada pela rc14 com banco de homologação e destinatário autorizado. Não houve pareamento, envio, recebimento, confirmação real, backup de sessão, troca de versão ao vivo, rollback real ou teste de 48 a 72 horas. A persistência de formato e o teste de retry não comprovam a correção da queda diária. Seguir [o roteiro de homologação e reversão](BAILEYS-DEPLOY.md).
+
+### Arquivos desta etapa em server
+
+- package.json e package-lock.json fixam a versão.
+- src/baileys-auth.js, src/baileys-retries.js, src/baileys-whatsapp.js e src/baileys-health.js adaptam armazenamento, cache e contadores.
+- src/baileys.test.js, src/baileys-upgrade.test.js, scripts/retry-transport-loader.js e scripts/check-baileys-owner.js validam a integração.
+- scripts/baileys-soak.js, BAILEYS-DIAGNOSTICO.md e BAILEYS-DEPLOY.md preparam a homologação.
+
 ## Segunda etapa — evidências do Railway e auditoria da rc14
 
 **CONFIRMADO nos logs fornecidos.** Em Rio Branco, houve 428 às 14h11min02,899, tentativa às 14h11min04,922 e abertura às 14h11min05,560. A recuperação levou 2,661 s. A amostra seguinte chegou 11,438 s depois. Ela pode incluir parte do intervalo anterior. Os registros das 14h12 e 14h13 confirmam a continuidade da anomalia. A intervenção manual anterior foi às 13h31min53. O HTTP 200 e os checkpoints normais são compatíveis com uma falha parcial. Não comprovam a consistência das chaves ou a ausência de pressão de recursos.

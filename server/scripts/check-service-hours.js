@@ -161,7 +161,7 @@ try{
   const overlapping=await request('/bookings/manual',{...internalBooking,allowOverlap:true},201);
   const free=await prisma.booking.findUnique({where:{id:overlapping.bookingId}});
   assert.equal(Number(free.totalPrice),0);assert.equal(Number(free.deposit),0);
-  await request('/bookings',{...internalBooking,allowOverlap:true,termsAccepted:true,termsVersion:'2026-11-08',clientEmail:'client@example.test'},400);
+  await request('/bookings',{...internalBooking,allowOverlap:true,termsAccepted:true,termsVersion:'2026-12-23',clientEmail:'client@example.test'},400);
   console.log('OK: migrações, CRUD, horários normais/extras, taxa opcional, preço protegido, reserva, conflitos, calendário e limites da profissional. Banco isolado; nenhum envio externo.');
 }finally{
   if(server)await new Promise(resolve=>server.close(resolve));

@@ -16,7 +16,7 @@ export function decryptAuth(value){
   const decipher=createDecipheriv('aes-256-gcm',key(),iv);decipher.setAuthTag(tag);
   return JSON.parse(Buffer.concat([decipher.update(content),decipher.final()]).toString('utf8'),BufferJSON.reviver);
 }
-export async function databaseAuth(db,onFailure=()=>{},fence=async()=>{},onPersisted=()=>{}){
+export async function databaseAuth(db,onFailure=()=>{},fence=async()=>{},onPersisted=()=>{},onRetry=()=>{}){
   const read=async id=>{const row=await db.baileysAuth.findUnique({where:{id}});if(!row)return null;
     try{return decryptAuth(row.encrypted);}
     catch{const error=Object.assign(new Error('Não foi possível ler a sessão salva.'),{invalidAuth:true});onFailure(error);throw error;}};
@@ -26,24 +26,40 @@ export async function databaseAuth(db,onFailure=()=>{},fence=async()=>{},onPersi
   }
   const creds=saved||initAuthCreds();
   let writes=Promise.resolve(),closed=false,failure;
-  async function retryWrite(work){
+  async function retryWrite(operation,work){
     for(let n=0;;n++){
       try{return await work();}
       catch(error){
         if(n>=2||!['P1001','P1002','P1008','P1017','P2024','P2034'].includes(error.code))throw error;
+        onRetry(operation+'.retry',error);
         await new Promise(resolve=>setTimeout(resolve,250*2**n));
       }
     }
   }
-  const enqueue=work=>{
+  const enqueue=(operation,work)=>{
     if(closed)return Promise.reject(new Error('Sessão encerrada.'));
-    const result=writes.then(()=>{if(failure)throw failure;return retryWrite(work).then(()=>onPersisted());});
-    writes=result.catch(err=>{if(!failure){failure=err;onFailure(err);}});
+    const result=writes.then(()=>{if(failure)throw failure;return retryWrite(operation,work).then(()=>onPersisted());});
+    writes=result.catch(err=>{if(!failure){failure=err;onFailure(err,operation);}});
     return result;
   };
   return {
     saved:!!saved,
     state:{creds,keys:{
+      async *listIds(type){
+        const prefix=type+':';
+        let after;
+        do{
+          await writes;
+          if(failure)throw failure;
+          if(closed)throw new Error('Sessão encerrada.');
+          const rows=await db.baileysAuth.findMany({
+            where:{id:{startsWith:prefix,...(after?{gt:after}:{})}},
+            orderBy:{id:'asc'},select:{id:true},take:256
+          });
+          for(const row of rows)yield row.id.slice(prefix.length);
+          after=rows.length===256?rows.at(-1).id:null;
+        }while(after);
+      },
       async get(type,ids){
         if(closed)throw new Error('Sessão encerrada.');
         await writes;
@@ -59,7 +75,7 @@ export async function databaseAuth(db,onFailure=()=>{},fence=async()=>{},onPersi
             if(value!==undefined)changes.push([{id:`${type}:${id}`},value===null?null:encryptAuth(value)]);
           }
         }
-        return enqueue(()=>db.$transaction(async tx=>{
+        return enqueue('auth.signal_keys',()=>db.$transaction(async tx=>{
           for(const [where,encrypted] of changes){
             if(encrypted===null)await tx.baileysAuth.deleteMany({where});
             else{
@@ -73,7 +89,7 @@ export async function databaseAuth(db,onFailure=()=>{},fence=async()=>{},onPersi
     }},
     saveCreds:()=>{
       const encrypted=encryptAuth(creds);
-      return enqueue(()=>db.$transaction(async tx=>{
+      return enqueue('auth.credentials',()=>db.$transaction(async tx=>{
         const row=await tx.baileysAuth.upsert({where:{id:'creds'},create:{id:'creds',encrypted},update:{encrypted}});
         if(row.encrypted!==encrypted)throw new Error('Falha ao persistir credenciais.');
         await fence(tx);

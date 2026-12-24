@@ -31,7 +31,7 @@ function dueDate(booking,days,months=0){
 }
 
 export function followUpPlan(bookings){
-  const visits=bookings.filter(b=>b.status==='Concluído'&&!b.isTest&&b.followUpConsent);
+  const visits=bookings.filter(b=>b.status==='Concluído'&&!b.isTest);
   if(!visits.length)return [];
   const services=new Set(visits.flatMap(servicesFor));
   const last=visits.reduce((a,b)=>a.endMinute>b.endMinute?a:b);
@@ -49,10 +49,10 @@ export function followUpPlan(bookings){
 }
 
 export async function queueFollowUps(db,booking){
-  if(booking.isTest||!booking.followUpConsent||booking.status!=='Concluído')return;
+  if(booking.isTest||booking.status!=='Concluído')return;
   const visits=booking.groupId?await db.booking.findMany({where:{
     groupId:booking.groupId,bookingDate:booking.bookingDate,whatsapp:booking.whatsapp,
-    followUpConsent:true,isTest:false,status:'Concluído'
+    isTest:false,status:'Concluído'
   }}):[booking];
   for(const row of followUpPlan(visits)){
     const prior=await db.notification.findFirst({where:{bookingId:{in:visits.map(b=>b.id)},kind:row.kind}});
@@ -66,7 +66,7 @@ export async function queueFollowUps(db,booking){
 
 export async function skipFollowUp(db,entry){
   const b=entry.booking;
-  if(b.isTest||b.status!=='Concluído'||!b.followUpConsent||b.whatsapp!==entry.phone)return true;
+  if(b.isTest||b.status!=='Concluído'||b.whatsapp!==entry.phone)return true;
   const service=entry.kind.slice('followup-'.length);
   const retouch=['selagem','mechas'].includes(service);
   if(Date.now()-entry.scheduledAt.getTime()>(retouch?14:2)*day)return true;

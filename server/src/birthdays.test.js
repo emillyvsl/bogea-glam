@@ -16,7 +16,7 @@ test('phone normalization and shared emails associate all bookings transitively,
   const groups=birthdayContacts([...bookings,{...bookings[0],id:4,isTest:true,clientName:'Test'}]);
   assert.equal(groups.length,1);assert.equal(groups[0].aliases.size,4);assert.equal(groups[0].latest.id,3);
 });
-test('birthday scheduler sends once per year, respects local time and consent, never retries uncertain sends',async()=>{
+test('birthday scheduler sends once per year regardless of consent, respects local time and never retries uncertain sends',async()=>{
   const receipts=[],sent=[];
   const db={booking:{findMany:async()=>bookings},birthdayGreeting:{
     findFirst:async({where})=>receipts.find(r=>r.year===where.year&&r.aliases.some(a=>where.aliases.hasSome.includes(a))),
@@ -31,6 +31,7 @@ test('birthday scheduler sends once per year, respects local time and consent, n
   await processBirthdays({...options,now:new Date('2027-11-27T14:00:00Z'),send:async()=>{throw Error('lost response');}});
   await processBirthdays({...options,now:new Date('2027-11-27T14:00:00Z')});assert.equal(sent.length,1);assert.equal(receipts[1].status,'Inconclusiva');
   bookings[2].birthdayConsent=false;
-  await processBirthdays({...options,now:new Date('2028-11-27T14:00:00Z')});assert.equal(receipts.length,2);
+  await processBirthdays({...options,now:new Date('2028-11-27T14:00:00Z')});assert.equal(receipts.length,3);
+  assert.equal(sent.length,2);
   bookings[2].birthdayConsent=true;
 });

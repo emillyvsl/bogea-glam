@@ -88,7 +88,7 @@ test('group reserves repeated and different services with gaps and one rounded d
   };
   const reserve=(body,user)=>createBooking(body,user,false,work=>work(tx));
   const items=[480,600,900].map((startMinute,i)=>({date,professionalId:1,serviceIds:[i===2?2:1],startMinute,expectedTotalPrice:100.01}));
-  const body={items,clientName:'Responsável',whatsapp:'68999999999',clientEmail:'teste@example.org',birthDate:'1990-01-01',termsAccepted:true,termsVersion:'2026-11-08'};
+  const body={items,clientName:'Responsável',whatsapp:'68999999999',clientEmail:'teste@example.org',birthDate:'1990-01-01',termsAccepted:true,termsVersion:'2026-12-23'};
   const user={id:1,role:'CLIENT'};
   const result=await reserve(body,user);
   assert.equal(result.totalPrice,300.03);

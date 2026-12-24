@@ -99,6 +99,7 @@ try{
   await Promise.all([store.saveCreds(),store.state.keys.set({session:{synthetic:Buffer.from('sample')}})]);
   const binary=Uint8Array.of(0,1,128,255);
   const values={
+    'message-secret':{secret:Buffer.alloc(32,7),timestampS:100,expiresAtS:200},
     'pre-key':{private:Buffer.from(binary),public:binary},
     session:binary,'sender-key':binary,'sender-key-memory':{synthetic:true},
     'app-state-sync-key':{keyData:binary},
@@ -128,7 +129,10 @@ try{
   assert.deepEqual((await restored.state.keys.get('session',['ordered'])).ordered,Buffer.of(3));
   await restored.state.keys.set({session:{ordered:Buffer.of(4)}});
   assert.deepEqual((await restored.state.keys.get('session',['ordered'])).ordered,Buffer.of(4));
-  console.log('OK 10 Signal categories, binary snapshots, ordered concurrent writes and fresh reads');
+  const ids=[];
+  for await(const id of restored.state.keys.listIds('session'))ids.push(id);
+  assert.deepEqual(ids.sort(),['ordered','sample','synthetic']);
+  console.log('OK 11 Signal categories, listIds, binary snapshots, ordered concurrent writes and fresh reads');
   assert.deepEqual((await restored.state.keys.get('session',['synthetic'])).synthetic,Buffer.from('sample'));
   assert.equal((await control.query("SELECT count(*) FROM baileys_connection_events WHERE reason='old'")).rows[0].count,'0');
   sockets[0].ev.emit('connection.update',{connection:'open'});
