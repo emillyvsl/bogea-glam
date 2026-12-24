@@ -29,11 +29,11 @@ export const birthdayText=name=>`*Bogéa Glam | Feliz aniversário!* 🎉\n\nOi,
 export async function processBirthdays({db=prisma,now=new Date(),connected=()=>baileys.status().status==='connected',send=(...args)=>baileys.send(...args),provider=process.env.WHATSAPP_PROVIDER}={}){
   const local=localNow(now),year=Number(local.date.slice(0,4));
   if(provider!=='baileys'||!connected()||local.minute<9*60)return {processed:0};
-  const bookings=await db.booking.findMany({where:{isTest:false},select:{id:true,clientName:true,whatsapp:true,clientEmail:true,birthDate:true,birthdayConsent:true,isTest:true}});
+  const bookings=await db.booking.findMany({where:{isTest:false},select:{id:true,clientName:true,whatsapp:true,clientEmail:true,birthDate:true,isTest:true}});
   let processed=0;
   for(const group of birthdayContacts(bookings)){
     const client=group.latest;
-    if(!client.birthdayConsent||!group.birth||group.birth.toISOString().slice(5,10)!==local.date.slice(5))continue;
+    if(!group.birth||group.birth.toISOString().slice(5,10)!==local.date.slice(5))continue;
     const aliases=[...group.aliases],phone=contactAliases(client).find(key=>key.startsWith('phone:'))?.slice(6);
     if(!phone)continue;
     const entry=await db.$transaction(async tx=>{

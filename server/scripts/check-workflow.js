@@ -213,7 +213,7 @@ export async function checkWorkflow(env) {
     const noConsent=await request('/bookings/manual',{...body,date:shiftDate(35),whatsappConsent:false,depositReceived:false},admin.cookie);assert.equal(noConsent.status,201);
     assert.equal((await request(`/bookings/${noConsent.data.bookingId}/deposit`,{},admin.cookie,'PATCH')).status,200);
     assert.equal((await prisma.booking.findUnique({where:{id:noConsent.data.bookingId}})).paid,true);
-    assert.equal(await prisma.notification.count({where:{bookingId:noConsent.data.bookingId}}),0,'Sem consentimento não há mensagem automática');
+    assert.equal(await prisma.notification.count({where:{bookingId:noConsent.data.bookingId,kind:'confirmation-client'}}),1,'Reserva manual tem uma confirmação mesmo sem marcar a opção antiga');
     assert.equal((await request('/admin/notifications/test',{phone:'68999999999'},staff.cookie)).status,403);
     const metaTest=await request('/admin/notifications/test',{phone:'68999999999'},admin.cookie);assert.equal(metaTest.status,200);assert.match(metaTest.data.message,/não comprova entrega/);
     const recovery=await Promise.all([request('/payments/checkout',{bookingId:uncertain.data.bookingId,retry:true},customer.cookie),request('/payments/checkout',{bookingId:uncertain.data.bookingId,retry:true},customer.cookie)]);

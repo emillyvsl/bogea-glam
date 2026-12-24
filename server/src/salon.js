@@ -93,13 +93,13 @@ export async function createBooking(body, user, manual = false, transaction = lo
       const previous=Math.round(cents*.3);
       cents+=Math.round(plan.totalPrice*100);
       const booking=await tx.booking.create({ data: {
-        clientName, whatsapp, internalNotes, birthDate, birthdayConsent:body.birthdayConsent===true, clientEmail:clientEmail||null, termsAcceptedAt:manual?null:new Date(),termsVersion:manual?null:'2026-12-23', customerId: manual ? null : user.id, professionalId, serviceIds,
+        clientName, whatsapp, internalNotes, birthDate, clientEmail:clientEmail||null, termsAcceptedAt:manual?null:new Date(),termsVersion:manual?null:'2026-12-23', customerId: manual ? null : user.id, professionalId, serviceIds,
         ...(manual && item.serviceDurations !== undefined ? {serviceDurations:item.serviceDurations} : {}),
         serviceNames: ctx.services.map(s => s.name), bookingDate: ctx.bookingDate,
         startMinute, endMinute: plan.end, segments: plan.segments, totalMinutes: ctx.duration,
         totalPrice: plan.totalPrice, surcharge:plan.surcharge, groupId, deposit:(Math.round(cents*.3)-previous)/100,
         status: manual ? 'Confirmado' : 'Aguardando pagamento', expiresAt,
-        followUpConsent:body.followUpConsent===true, whatsappConsent: manual && body.whatsappConsent === true, paid: manual && body.depositReceived === true
+        paid: manual && body.depositReceived === true
       } });
       if(manual){await queueConfirmation(tx,booking);await queueGoogleCalendar(tx,booking);}
       rows.push(booking);

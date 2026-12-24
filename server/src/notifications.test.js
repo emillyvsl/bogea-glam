@@ -56,10 +56,22 @@ test('new online bookings receive service messages without recording opt-in',asy
   assert.equal(rows.at(-1).sid,'test');
   assert.equal(value.whatsappConsent,false);
 });
-test('older public bookings retain their original choice',async()=>{
+test('older public bookings also receive cancellation notices',async()=>{
   const {db,value,rows}=fixture({...booking(),customerId:7,termsVersion:'2026-11-08',whatsappConsent:false});
   await queueCancellation(db,value);
-  assert.equal(rows.length,0);
+  assert.deepEqual(rows.map(row=>row.kind),['cancellation-client']);
+});
+test('periodic reminder scan includes manual bookings without permission and does not repeat confirmations',async()=>{
+  const {db,value,rows}=fixture({...booking(),status:'Confirmado',customerId:null,termsVersion:null,whatsappConsent:false,bookingDate:new Date('2032-02-01')});
+  db.booking={findMany:async({where})=>{
+    assert.equal(where.isTest,false);
+    assert.equal(where.whatsappConsent,undefined);
+    assert.equal(where.OR,undefined);
+    return [value];
+  }};
+  db.salon={findUnique:async()=>null};
+  for(let i=0;i<2;i++)await processNotifications({db,includeReminders:true,isBaileysConnected:()=>true,sendBaileys:async()=>assert.fail('premature send')});
+  assert.deepEqual(rows.map(row=>row.kind),['reminder-24h-client','reminder-2h-client']);
 });
 test('cancellation queues once and cancels old confirmation and reminders',async()=>{
   const {db,rows,value}=fixture();
@@ -71,13 +83,12 @@ test('cancellation queues once and cancels old confirmation and reminders',async
   await run(db,async()=>assert.fail('Duplicate cancellation'));
   assert.equal(count,1);assert.equal(rows[1].sid,'cancel-1');
 });
-test('consent is required; offline connection keeps cancellation queued',async()=>{
-  const first=fixture({...booking(),whatsappConsent:false});await queueCancellation(first.db,first.value);assert.equal(first.rows.length,0);
-  const {db,rows,value}=fixture();await queueCancellation(db,value);
+test('manual cancellation without consent stays queued offline and sends after recovery',async()=>{
+  const {db,rows,value}=fixture({...booking(),whatsappConsent:false});await queueCancellation(db,value);
   await processNotifications({db,includeReminders:false,isBaileysConnected:()=>false,sendBaileys:async()=>assert.fail('Must not send offline')});
   assert.equal(rows[0].status,'Na fila');
-  value.whatsappConsent=false;
-  await run(db,async()=>assert.fail('Must not send without consent'));assert.equal(rows[0].status,'Cancelada');
+  await run(db,async()=>({status:'Aceita pelo Baileys',sid:'recovered'}));
+  assert.equal(rows[0].sid,'recovered');
 });
 test('cancellation can be sent after the appointment date; uncertain response is not retried',async()=>{
   const {db,rows,value}=fixture();await queueCancellation(db,value);
@@ -92,7 +103,7 @@ test('cancellation template includes appointment data without disclosing interna
   assert.doesNotMatch(text,/Anotação interna|Sinal|Total|R\$|estorno/i);
 });
 
-const visit=()=>({...booking(),followUpConsent:true,whatsappConsent:false,status:'Concluído',bookingDate:new Date('2031-01-31'),endMinute:600});
+const visit=()=>({...booking(),followUpConsent:false,whatsappConsent:false,status:'Concluído',bookingDate:new Date('2031-01-31'),endMinute:600});
 test('one feedback per visit, local end time and calendar months',()=>{
   const b=visit();
   const rows=followUpPlan([{...b,serviceNames:['Maquiagem social','Selagem raiz']},
@@ -106,11 +117,11 @@ test('one feedback per visit, local end time and calendar months',()=>{
   assert.match(rows[2].body,/\/agendar\?busca=selagem$/);
   assert.match(rows[3].body,/\/agendar\?busca=mechas$/);
   assert.doesNotMatch(rows[2].body+rows[3].body,/localhost/);
-  for(const patch of [{isTest:true},{followUpConsent:false},{status:'Cancelado'},{status:'Confirmado'},{serviceNames:['Curso de maquiagem profissional','Teste de mechas']}]){
+  for(const patch of [{isTest:true},{status:'Cancelado'},{status:'Confirmado'},{serviceNames:['Curso de maquiagem profissional','Teste de mechas']}]){
     assert.deepEqual(followUpPlan([{...b,serviceNames:['Selagem total'],...patch}]),[]);
   }
 });
-test('follow-up uses a separate permission and sends the queued text only once',async()=>{
+test('follow-up sends queued text once without a separate permission',async()=>{
   const b={...visit(),serviceNames:['Maquiagem express']};
   const {db,rows}=fixture(b);
   const [row]=followUpPlan([b]);
